@@ -1,0 +1,27 @@
+# denpa のアプリを、nvmpi 対応に直したソースから組む。
+# 上流 Dockerfile の deps 段と build 段をそのまま写したもの (bun のバージョンも合わせる)。
+# 出力は上流の app-files 段と同じ一式を scratch に出す。build/ だけでは足りない:
+# ソースの clone は main の 0a5dbcf で 2.61.0 リリースより先に進んでいて、
+# drizzle のマイグレーション 0049 (recordings.imported_ts) が増えている。
+# build/ だけを 2.61.0 のイメージに差すと、コードが求める列をマイグレーションが
+# 作らず、起動時の DB 検証で落ちる (2026-11-27 に実測)。一式ごと差し替えて揃える。
+FROM docker.io/oven/bun:1.4.5-slim AS deps
+WORKDIR /app
+COPY package.json bun.lock* ./
+COPY packages/arib/package.json packages/arib/
+RUN bun install
+
+FROM deps AS build
+WORKDIR /app
+COPY . .
+RUN bun run build && find build -name "*.map" -delete
+
+FROM scratch AS out
+COPY --from=build /app/build /app/build
+COPY --from=build /app/package.json /app/package.json
+COPY --from=build /app/drizzle /app/drizzle
+COPY --from=build /app/server.js /app/server.js
+COPY --from=build /app/src/lib/server/address.ts /app/src/lib/server/address.ts
+COPY --from=build /app/src/lib/server/compress.ts /app/src/lib/server/compress.ts
+COPY --from=build /app/src/lib/server/fresh-worker.ts /app/src/lib/server/fresh-worker.ts
+COPY --from=build /app/src/lib/server/hold-signals.ts /app/src/lib/server/hold-signals.ts

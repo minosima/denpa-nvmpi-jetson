@@ -1,0 +1,1024 @@
+diff --git a/bun.lock b/bun.lock
+index 695cd46..a11b11c 100644
+--- a/bun.lock
++++ b/bun.lock
+@@ -25,7 +25,7 @@
+     },
+     "packages/arib": {
+       "name": "@danything/arib",
+-      "version": "2.7.0",
++      "version": "2.7.1",
+     },
+   },
+   "packages": {
+diff --git a/src/lib/components/player/StageTail.svelte b/src/lib/components/player/StageTail.svelte
+index 1487381..61f7cbb 100644
+--- a/src/lib/components/player/StageTail.svelte
++++ b/src/lib/components/player/StageTail.svelte
+@@ -54,6 +54,8 @@
+     fold?: SettingRow[];
+     /** コーデック (`settings.ts` の `liveCodecs` / `recordingCodecs`)。選べないときは省く */
+     codec?: SettingChoice | undefined;
++    /** 解像度 (`settings.ts` の `liveRungs`)。ライブと追っかけだけ */
++    rung?: SettingChoice | undefined;
+     /** 音声 (`settings.ts` の `audioTracks`)。選べるものが 2 つ以上あるときだけ */
+     audio?: SettingChoice | undefined;
+     /** CM スキップ (観る画面で、CM の入った録画だけ) */
+@@ -93,6 +95,7 @@
+     fullscreen,
+     stage,
+     codec,
++    rung,
+     audio,
+     cm,
+     data,
+@@ -226,7 +229,7 @@
+     },
+   ]);
+   const choices = $derived(
+-    [subtitle, audio, codec].filter((item) => item !== undefined),
++    [subtitle, audio, codec, rung].filter((item) => item !== undefined),
+   );
+ </script>
+ 
+diff --git a/src/lib/components/player/icons.ts b/src/lib/components/player/icons.ts
+index abc0e4d..00b8536 100644
+--- a/src/lib/components/player/icons.ts
++++ b/src/lib/components/player/icons.ts
+@@ -23,6 +23,8 @@ export { default as BACK } from "~icons/lucide/chevron-left";
+ export { default as FORWARD } from "~icons/lucide/chevron-right";
+ /** 録画 (ライブの右上)。押すといま流れている番組の録画が始まる。丸に点 (録画の印) */
+ export { default as RECORD } from "~icons/lucide/circle-dot";
++
++export { default as RESOLUTION } from "~icons/lucide/proportions";
+ /** クリップボードにコピー (切り抜きの画面で 1 枚を開いたとき) */
+ export { default as COPY } from "~icons/lucide/copy";
+ /** 端末に保存 (切り抜きの画面で 1 枚を開いたとき) */
+diff --git a/src/lib/components/player/settings.ts b/src/lib/components/player/settings.ts
+index 3c43aad..fa055c0 100644
+--- a/src/lib/components/player/settings.ts
++++ b/src/lib/components/player/settings.ts
+@@ -8,6 +8,7 @@ import {
+   type LiveFormat,
+ } from "#lib/live-choice.js";
+ import { LIVE_CODECS, type LiveCodec } from "#lib/live.js";
++import { rungLabel } from "#lib/rungs.js";
+ import { SPEEDS } from "#lib/ts/pacing.js";
+ 
+ import type { IconShape } from "./icons";
+@@ -87,6 +88,8 @@ export function liveCodecs(opts: {
+   choice: LiveChoice;
+   /** 並べる、エンコードするもの (`player/core.svelte.ts` の `menuCodec`)。null なら並べない */
+   shown: LiveCodec | null;
++  /** 並べる、エンコードするもの全部 (`player/core.svelte.ts` の `menuCodecs`)。渡せば `shown` の代わりにこちらで並べる */
++  listed?: LiveCodec[];
+   /** いま決まっている形式 (自動の行の値に添える) */
+   format: LiveFormat;
+   /** 回線に合わせて下げた段 (`player/core.svelte.ts` の `step`)。自動の行の値に高さを添える (「自動 (H.264 540p)」)。省くと 0 */
+@@ -97,7 +100,8 @@ export function liveCodecs(opts: {
+   onselect: (choice: LiveChoice) => void;
+ }): SettingChoice {
+   const broadcast = opts.broadcast ?? "mpeg2";
+-  const codecs = LIVE_CODECS.filter((c) => c.id === opts.shown);
++  const listed = opts.listed ?? (opts.shown === null ? [] : [opts.shown]);
++  const codecs = LIVE_CODECS.filter((c) => listed.includes(c.id));
+   return {
+     id: "codec",
+     label: "コーデック",
+@@ -348,6 +352,7 @@ export function liveCodec(
+   player: {
+     choice: LiveChoice;
+     shown: LiveCodec | null;
++    listed: LiveCodec[];
+     format: LiveFormat;
+     step: Step;
+     broadcast: BroadcastCodec;
+@@ -359,6 +364,7 @@ export function liveCodec(
+     icon,
+     choice: player.choice,
+     shown: player.shown,
++    listed: player.listed,
+     format: player.format,
+     step: player.step,
+     broadcast: player.broadcast,
+@@ -367,6 +373,65 @@ export function liveCodec(
+   });
+ }
+ 
++/** 解像度の固定の名前。段 0 は元の解像度 (下げない) */
++function rungPinLabel(pin: Step): string {
++  if (pin === "audio") return "音声だけ";
++  return rungLabel(pin) ?? "元の解像度";
++}
++
++/**
++ * ライブと追っかけの解像度。自動 (回線に合わせて上げ下げ) か、段のどれかに固定する。
++ * 固定すると自動の上げ下げは止まる (`player/core.svelte.ts` の `rungPin`)
++ */
++export function liveRungs(opts: {
++  icon: IconShape;
++  /** 固定している段。null なら自動 */
++  pin: Step | null;
++  /** いま流している段 (自動の行の値に添える) */
++  step: Step;
++  onselect: (pin: Step | null) => void;
++}): SettingChoice {
++  const pins: (Step | null)[] = [null, 0, 1, 2, 3, "audio"];
++  return {
++    id: "rung",
++    label: "解像度",
++    icon: opts.icon,
++    value:
++      opts.pin === null
++        ? opts.step === 0
++          ? "自動"
++          : `自動 (${rungPinLabel(opts.step)})`
++        : rungPinLabel(opts.pin),
++    options: pins.map((pin) => ({
++      key: pin === null ? "auto" : String(pin),
++      label: pin === null ? "自動" : rungPinLabel(pin),
++      active: pin === opts.pin,
++    })),
++    pick: (key) => {
++      if (key === "auto") opts.onselect(null);
++      else if (key === "audio") opts.onselect("audio");
++      else opts.onselect(Number(key) as Step);
++    },
++  };
++}
++
++/** ライブと追っかけの解像度。値は `player/core.svelte.ts` のプレイヤーから読む */
++export function liveRung(
++  icon: IconShape,
++  player: {
++    rungPin: Step | null;
++    step: Step;
++    setRungPin: (pin: Step | null) => void;
++  },
++): SettingChoice {
++  return liveRungs({
++    icon,
++    pin: player.rungPin,
++    step: player.step,
++    onselect: (pin) => player.setRungPin(pin),
++  });
++}
++
+ export function liveSubtitle(
+   icon: IconShape,
+   player: LiveTracks,
+diff --git a/src/lib/hw.ts b/src/lib/hw.ts
+index 75ca358..2ec8ee4 100644
+--- a/src/lib/hw.ts
++++ b/src/lib/hw.ts
+@@ -16,6 +16,8 @@ export type HwCodec = (typeof HW_CODECS)[number];
+  * GPU でエンコードする方式。並びがそのまま試す順。Linux の Intel・AMD は VA-API (QSV を使わない理由は server/hwenc.ts)。
+  * `rkmpp` は Rockchip (RK3588 / RK3588S) のハードウェアエンコーダ、`nvenc` は NVIDIA の GPU の
+  * エンコーダで、どちらもデバイスが VA-API と別 (`/dev/mpp_service`・`/dev/nvidia0`。server/hwenc.ts)。
++ * `nvmpi` は Jetson のハードウェアエンコーダ (FFmpeg 本家には無く、libnvmpi 経由で組み込む。
++ * デバイスは `/dev/nvmap`。server/hwenc.ts)。
+  * `qsv` (Intel) と `amf` (AMD) は Windows だけ。Windows には VA-API が無いので、GPU の作り手ごとのエンコーダを使う。
+  * `videotoolbox` は Mac だけ (Apple の VideoToolbox。H.264 と H.265)。
+  * `mediacodec` は Android のアプリだけ (MediaCodec のハードウェアのエンコーダ。アプリが名前を渡したコーデックだけ)
+@@ -23,6 +25,7 @@ export type HwCodec = (typeof HW_CODECS)[number];
+ export const HW_KINDS = [
+   "vaapi",
+   "rkmpp",
++  "nvmpi",
+   "nvenc",
+   "qsv",
+   "amf",
+@@ -34,6 +37,7 @@ export type HwKind = (typeof HW_KINDS)[number];
+ export const HW_KIND_LABEL: Record<HwKind, string> = {
+   vaapi: "VA-API",
+   rkmpp: "Rockchip MPP",
++  nvmpi: "Jetson (nvmpi)",
+   nvenc: "NVENC",
+   qsv: "QSV",
+   amf: "AMF",
+diff --git a/src/lib/live-choice.ts b/src/lib/live-choice.ts
+index 8cb93d0..75109cc 100644
+--- a/src/lib/live-choice.ts
++++ b/src/lib/live-choice.ts
+@@ -5,6 +5,7 @@
+  * ここに置く (docs/stream.md「どの形式で流すか」)。
+  */
+ 
++import type { Step } from "./adapt";
+ import { CODEC_LABEL, HW_CODECS, type HwCodec } from "./hw";
+ import { LIVE_CODECS, type LiveCodec } from "./live";
+ 
+@@ -75,6 +76,32 @@ export function keptChoice(
+     : "auto";
+ }
+ 
++/**
++ * **覚えていた選択のうち、いま使うもの (メニューに複数並べる版)。** エンコードするものは、
++ * メニューに並んでいるもの (`listed`) のどれかと同じときだけ使う。並んでいなければ自動として扱う
++ */
++export function keptChoiceIn(
++  choice: LiveChoice,
++  listed: readonly LiveCodec[],
++): LiveChoice {
++  return choice === "auto" || choice === "raw" || listed.includes(choice)
++    ? choice
++    : "auto";
++}
++
++/**
++ * **覚えていた解像度の固定を読む** (`LAST_COOKIE` の `rung`)。値は段の番号の文字列か `audio`。
++ * 固定しない (無い・読めない) なら null (自動で上げ下げする)
++ */
++export function readRungPin(value: unknown): Step | null {
++  if (value === "audio") return "audio";
++  if (value === "0") return 0;
++  if (value === "1") return 1;
++  if (value === "2") return 2;
++  if (value === "3") return 3;
++  return null;
++}
++
+ /** 形式の名前 (メニューと断り書き)。放送のまま (`raw`) は放送のコーデックの名前 */
+ export function formatLabel(
+   format: LiveFormat,
+diff --git a/src/lib/live.ts b/src/lib/live.ts
+index 75da065..182bc39 100644
+--- a/src/lib/live.ts
++++ b/src/lib/live.ts
+@@ -67,7 +67,7 @@ export function codecsFor(
+   if (codec === "hevc")
+     return broadcast === "hevc"
+       ? BROADCAST_HEVC
+-      : 'video/mp4; codecs="hvc1.1.6.L123.B0,mp4a.40.2"';
++      : 'video/mp4; codecs="hvc1.1.6.L123,mp4a.40.2"';
+   return 'video/mp4; codecs="avc1.640029,mp4a.40.2"';
+ }
+ 
+diff --git a/src/lib/player/core.svelte.ts b/src/lib/player/core.svelte.ts
+index fe835bf..95e2850 100644
+--- a/src/lib/player/core.svelte.ts
++++ b/src/lib/player/core.svelte.ts
+@@ -68,7 +68,7 @@ import {
+   type BroadcastCodec,
+   broadcastFormat,
+   formatLabel,
+-  keptChoice,
++  keptChoiceIn,
+   type LiveChoice,
+   type LiveFormat,
+   shownCodec,
+@@ -221,7 +221,11 @@ const LIVE_HANDOFF_GIVE_UP = 12_000;
+  * 音声も覚える。番組が変わって無くなっても、サーバは主音声を選ぶ (`arib.pickTrack`)。
+  * 形式は**メニューで選んだもの** (`choice`) を覚え、自動で決まった形式は覚えない (開いた場所で変わる)
+  */
+-function remember(target: Tuned, choice: LiveChoice): void {
++function remember(
++  target: Tuned,
++  choice: LiveChoice,
++  rungPin?: Step | null,
++): void {
+   const value = encodeURIComponent(
+     JSON.stringify({
+       channelType: target.channelType,
+@@ -233,6 +237,10 @@ function remember(target: Tuned, choice: LiveChoice): void {
+         ? {}
+         : { audio: target.audio }),
+       choice,
++      // 解像度の固定。固定していなければ書かない (自動)
++      ...(rungPin === undefined || rungPin === null
++        ? {}
++        : { rung: String(rungPin) }),
+     }),
+   );
+   // パスは接頭辞込み (`cookie.writeCookie`)
+@@ -250,6 +258,11 @@ export interface PlaybackOptions {
+    * 追っかけは覚えないので省く (自動)
+    */
+   choice?: LiveChoice;
++  /**
++   * 解像度の固定 (段か `audio`)。ライブは覚えている固定 (`LAST_COOKIE`)、追っかけは省く (固定しない)。
++   * 固定している間は回線に合わせた上げ下げをしない
++   */
++  rungPin?: Step | null;
+   /** 開いた名前が家の中か (サーバが決める。`server/viewing.ts`)。「自動」の形式を決めるのに使う */
+   indoor?: boolean;
+   /**
+@@ -321,6 +334,11 @@ export function playbackCore(options: PlaybackCoreOptions) {
+    * 覚えていたエンコードするものがメニューに並んでいなければ、自動として扱う (`inUse`。値は書き換えない)
+    */
+   let choice = $state<LiveChoice>(options.choice ?? "auto");
++  /**
++   * 解像度の固定 (段か `audio`)。null は固定しない (回線に合わせて自動で上げ下げする)。
++   * 固定している間は `RungAdapter` に手動として渡し、段を動かさない (`adapt`)
++   */
++  let rungPin = $state<Step | null>(options.rungPin ?? null);
+   /** AV1 を受け取れなかった (`start`)。**この画面を開いている間は**自動で AV1 を選ばない。選び直せば試し直す */
+   let av1GaveUp = false;
+   /**
+@@ -347,7 +365,12 @@ export function playbackCore(options: PlaybackCoreOptions) {
+   /** いま再生中の段 (`tuned` の答え)。メニューの「自動 (H.264 540p)」に出す */
+   let served = $state<Step>(0);
+   /** リクエストする段。局を変えても、追っかけのシークでも持ち越す */
+-  let asked: Step = 0;
++  let asked: Step = options.rungPin ?? 0;
++  /**
++   * 解像度の固定をリクエスト済みか (固定先の段)。サーバが固定先を出せずに低い段で流したとき、
++   * リクエストを繰り返さないための控え。選局し直す (`tune`)・固定を選び直すと戻す
++   */
++  let pinAsked: Step | null = null;
+   /** サーバが入れ替えで止まると知らせてきた時刻 (`restarting`)。繋ぎ直すまで、回線が細いとして下げない (`live-adapt.holdsDown`)。来ていなければ null */
+   let restartingAt: number | null = null;
+   /** 切れた接続を繋ぎ直している。次の `tuned` から `HOLD_AFTER_RECONNECT` の間は下げない */
+@@ -881,7 +904,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+      * **上げた段がいつまでも映り始めなければ戻す** (`PROBE_START`)。足りない段では最初のキーフレームが届かず、
+      * `tuned` も溜まった前の段の映像の後ろに並ぶ。刻みは映っている間しか回らないので、ここで数える
+      */
+-    if (inUse() !== "auto") upAsk = null;
++    if (inUse() !== "auto" || rungPin !== null) upAsk = null;
+     if (upAsk !== null && starting) {
+       if (now - upAsk.at >= PROBE_START) {
+         const from = upAsk.from;
+@@ -894,6 +917,19 @@ export function playbackCore(options: PlaybackCoreOptions) {
+     }
+     if (starting) return;
+     upAsk = null;
++    /*
++     * 解像度を固定している間は、その段で流れていなければ 1 回だけリクエストし直す。サーバが固定先を
++     * 出せずに低い段で流したときは繰り返さない (`pinAsked`)。上げ下げ自体は `manual` で止める
++     */
++    const pin = pinStep();
++    if (pin !== null && served !== pin && pinAsked !== pin) {
++      pinAsked = pin;
++      asked = pin;
++      if (stageStep(false)) return;
++      freshSocket = false;
++      requestAgain();
++      return;
++    }
+     /*
+      * 互換モードで H.264 を描けない (打ち切って MPEG-2 に移った・VideoDecoder が H.264 を持たない)。段を下げた先は、
+      * GPU でエンコードできるものが無ければソフトウェアの H.264 になる (`server/live.ts` の `rungCodec`) ので描けない
+@@ -912,7 +948,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+       now,
+       route: "live",
+       current: served,
+-      manual: inUse() !== "auto",
++      manual: inUse() !== "auto" || rungPin !== null,
+       throughput: bps,
+       ahead,
+       waiting: stuckNow(now),
+@@ -1875,7 +1911,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+       if (chosen !== undefined) audios = [...audios, chosen];
+       if (tuned !== null) {
+         tuned = { ...tuned, audio: id };
+-        remember(tuned, choice);
++        remember(tuned, choice, rungPin);
+       }
+       pickAudio();
+       return;
+@@ -1911,7 +1947,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+     // 手で選んだものは段を下げない (`adapt`)。下げていたら元の画質でリクエストし直す
+     if (next !== "auto") asked = 0;
+     if (element === null) return;
+-    if (tuned !== null) remember(tuned, choice);
++    if (tuned !== null) remember(tuned, choice, rungPin);
+     // MPEG-2 をデコードできるかをまだ確かめていなければ、決まる形式が分からない。リクエストし直して確かめる
+     const unknown = rawProblem === undefined && needsRawCheck();
+     // 段を下げて流しているなら、形式はサーバが選んでいる。自動のままなら変わらない
+@@ -1923,6 +1959,37 @@ export function playbackCore(options: PlaybackCoreOptions) {
+     requestAgain();
+   }
+ 
++  /**
++   * 実際に固定する段。追っかけと互換モードには音声だけが無いので、固定が `audio` なら段 3 にする
++   * (`act` が `audio` を断るのと同じ)
++   */
++  function pinStep(): Step | null {
++    if (rungPin === null) return null;
++    if (rungPin === "audio" && (chase !== null || compat)) return 3;
++    return rungPin;
++  }
++
++  /**
++   * 解像度のメニューで選ぶ (自動か、段のどれかに固定)。固定している間は回線に合わせた上げ下げをしない。
++   * ライブは**この端末に覚える** (`LAST_COOKIE`。選択 (`choice`) と同じ置き場。追っかけは覚えない)
++   */
++  function setRungPin(next: Step | null): void {
++    rungPin = next;
++    pinAsked = null;
++    adapter.reset(Date.now());
++    if (element === null) return;
++    if (tuned !== null && options.choice !== undefined)
++      remember(tuned, choice, rungPin);
++    const pin = pinStep();
++    if (pin !== null && pin !== served) {
++      pinAsked = pin;
++      asked = pin;
++      if (stageStep(false)) return;
++      freshSocket = false;
++      requestAgain();
++    }
++  }
++
+   /** 選んでいるものから決まる形式が、MPEG-2 になりうるか (デコードできるかを確かめる必要があるか)。4K の局の放送のままは HEVC */
+   function needsRawCheck(): boolean {
+     return (
+@@ -1996,9 +2063,24 @@ export function playbackCore(options: PlaybackCoreOptions) {
+     return shownCodec(codecs, (id) => (compat ? canvasCan(id) : mseCan(id)));
+   }
+ 
+-  /** いま使う選択。覚えていたエンコードするものは、メニューに並んでいるもの (`menuCodec`) と同じときだけ (`keptChoice`) */
++  /**
++   * **コーデックのメニューに並べる、エンコードするもの全部。** `menuCodec` と同じ並びから、
++   * この端末で再生できるもの全部。どれも再生できなければ先頭 (押すと代わりの形式に替えて断り書きを出す)
++   */
++  function menuCodecs(): LiveCodec[] {
++    const noHevc = compat || chase !== null || broadcastKind() === "hevc";
++    const codecs = (options.liveCodecs ?? ["h264"]).filter(
++      (id) => !(noHevc && id === "hevc"),
++    );
++    const playable = codecs.filter((id) =>
++      compat ? canvasCan(id) : mseCan(id),
++    );
++    return playable.length > 0 ? playable : codecs.slice(0, 1);
++  }
++
++  /** いま使う選択。覚えていたエンコードするものは、メニューに並んでいるもの (`menuCodecs`) のどれかと同じときだけ (`keptChoiceIn`) */
+   function inUse(): LiveChoice {
+-    return keptChoice(choice, menuCodec());
++    return keptChoiceIn(choice, menuCodecs());
+   }
+ 
+   /**
+@@ -2046,7 +2128,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+     ) {
+       note(`MPEG-2 を再生できません: ${rawProblem}`);
+       choice = "auto";
+-      if (tuned !== null) remember(tuned, choice);
++      if (tuned !== null) remember(tuned, choice, rungPin);
+     }
+     const next = decideFormat();
+     if (next === null) {
+@@ -2154,6 +2236,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+     keepList = false,
+   ): Promise<void> {
+     chase = null;
++    pinAsked = null;
+ 
+     // 別の局へ移るなら、カードの番号は選局したエージェントから知らされ直す (`card`)
+     if (!keepList) cardId = null;
+@@ -2170,7 +2253,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+      * 形式はメニューの選択 (`choice`) から `begin` が決め直す (`pickFormat`。`target` の `codec`・`raw` は使わない)。
+      * 局を変えても選択は引き継ぐ (その端末で出るかの話)。覚えておくと次に開いたときサーバが同じ決め方で先回りする (`warm`)
+      */
+-    remember(target, choice);
++    remember(target, choice, rungPin);
+     await begin(video, keepList);
+   }
+ 
+@@ -3764,7 +3847,16 @@ export function playbackCore(options: PlaybackCoreOptions) {
+     get shown() {
+       return menuCodec();
+     },
++    /** コーデックのメニューに並べる、エンコードするもの全部 (`menuCodecs`) */
++    get listed() {
++      return menuCodecs();
++    },
+     setChoice,
++    /** 解像度の固定。null は固定しない (自動で上げ下げする) */
++    get rungPin() {
++      return rungPin;
++    },
++    setRungPin,
+     /** 前のフレームを貼っているか。**切り替えの間の黒を埋めている** */
+     get holding() {
+       return holding;
+diff --git a/src/lib/server/config.ts b/src/lib/server/config.ts
+index 2566578..c3c5664 100644
+--- a/src/lib/server/config.ts
++++ b/src/lib/server/config.ts
+@@ -181,6 +181,13 @@ export const config = {
+    * ここを変えても ffmpeg が開く場所は変わらない。変えるのはテスト (偽のデバイス) だけ
+    */
+   rkmppDevice: str("RKMPP_DEVICE", "/dev/mpp_service"),
++  /**
++   * Jetson (nvmpi) のハードウェアエンコーダの目印のデバイス。在れば h264_nvmpi・hevc_nvmpi を試す
++   * (server/hwenc.ts)。エンコーダ自体は FFmpeg 本家には無く、libnvmpi を組み込んだ ffmpeg が要る。
++   * libnvmpi が開くのは /dev/nvhost-msenc で、/dev/nvmap は「Jetson のメモリ確保のデバイスが
++   * 見えているか」の目印に使うだけ (rkmppDevice と同じく、変えるのはテストだけ)
++   */
++  nvmpiDevice: str("NVMPI_DEVICE", "/dev/nvmap"),
+   /**
+    * NVIDIA の GPU のデバイスファイル (`nvidia0`・`nvidia1` …) を探すフォルダ。在れば NVENC を試す
+    * (server/hwenc.ts)。ffmpeg は GPU をデバイスファイルではなく番号 (`-gpu N`) で受けるので、
+diff --git a/src/lib/server/hwenc.ts b/src/lib/server/hwenc.ts
+index ed87471..2c3afa5 100644
+--- a/src/lib/server/hwenc.ts
++++ b/src/lib/server/hwenc.ts
+@@ -36,6 +36,10 @@ import { run } from "./stream";
+  * そのデバイスで h264_rkmpp / hevc_rkmpp を同じく 1 コマ試す (RK3588 は AV1 をエンコードできないので H.264 と H.265 だけ)。
+  * 画質の決め方は `hwBitrate`。
+  *
++ * **Jetson も別のデバイス** (`/dev/nvmap`。`config.nvmpiDevice`)。あれば h264_nvmpi / hevc_nvmpi を
++ * 同じく 1 コマ試す (Jetson のエンコーダに AV1 は無いので H.264 と H.265 だけ)。エンコーダは FFmpeg 本家には
++ * 無く、libnvmpi を組み込んだ ffmpeg でだけ現れる。組み込んでいない ffmpeg では試しのエンコードが落ちて使わないだけ。
++ *
+  * **NVIDIA の GPU も別のデバイス** (`/dev/nvidia0`・`/dev/nvidia1` …。`config.nvidiaDir`)。あれば
+  * 1 枚ごとに h264_nvenc / hevc_nvenc / av1_nvenc を同じく 1 コマ試す (AV1 は RTX 40 以降だけで、通るかは試しのエンコードで決まる)。
+  * ffmpeg は GPU を番号 (`-gpu N`) で受けるので、番号はデバイスファイルの並びから決める (`findNvidia`)。
+@@ -73,6 +77,8 @@ export interface HwDevice {
+   vaapi: HwCodec[];
+   /** Rockchip MPP でエンコードできたコーデック (`/dev/mpp_service` のときだけ。H.264 と H.265 だけ試す) */
+   rkmpp: HwCodec[];
++  /** Jetson (nvmpi) でエンコードできたコーデック (`/dev/nvmap` のときだけ。H.264 と H.265 だけ試す) */
++  nvmpi: HwCodec[];
+   /** NVENC でエンコードできたコーデック (`/dev/nvidia0` などのときだけ。Windows では `nvidia0`) */
+   nvenc: HwCodec[];
+   /** QSV でエンコードできたコーデック (Windows の `qsv0` などのときだけ) */
+@@ -273,6 +279,15 @@ function wayOf(device: HwDevice, kind: HwKind, codec: HwCodec): HwWay {
+  * `/dev/mpp_service` を開く)。CPU で作ったフレームを nv12 で渡す。`-g 250` は x264 の既定の
+  * キーフレームの間隔 (keyint 250) に合わせたもの。渡さないと libavcodec の既定の 12 コマになる
+  *
++ * ## Jetson (nvmpi) もビットレートで指定する
++ *
++ * h264_nvmpi / hevc_nvmpi (FFmpeg 本家には無く、libnvmpi のエンコーダ) も画質での指定を持たず、
++ * レート制御は `-rc` の vbr / cbr だけ。MPP と同じ表のビットレートを **VBR** で渡す (`nvmpiRate`)。
++ * 上限 (`-maxrate`) は渡さない (組み込んだエンコーダは `rc_max_rate` を読まないので、渡しても効かない)。
++ * デバイスは開かない (libnvmpi が自分で /dev/nvhost-msenc を開く)。**フレームは yuv420p で渡す**
++ * (nvmpi のエンコーダが受けるのは yuv420p だけで、MPP・NVENC の nv12 では開けない)。`-g 250` は MPP と同じ。
++ * **画質と大きさは測っていない** (試しのエンコードが通り、放送に似せた素材をエンコードできるところまで見ている)
++ *
+  * ## NVENC もビットレートで指定する
+  *
+  * NVENC は `-global_quality` (ICQ) を受けない (FFmpeg の nvenc.c が断る)。Rockchip MPP と同じ表のビットレートを
+@@ -353,6 +368,18 @@ export function hwArgs(
+       ],
+     };
+   }
++  if (way.kind === "nvmpi") {
++    return {
++      device: [],
++      filter: ["format=yuv420p"],
++      encoder: [
++        `${codec}_nvmpi`,
++        ...nvmpiRate(hwBitrate(codec, picture)),
++        "-g",
++        "250",
++      ],
++    };
++  }
+   if (way.kind === "nvenc") {
+     return {
+       device: [],
+@@ -585,6 +612,15 @@ function rkmppRate(bps: number): string[] {
+   ];
+ }
+ 
++/**
++ * h264_nvmpi / hevc_nvmpi のレート制御の引数。**VBR で、平均を表の値に寄せる。**
++ * 上限は渡さない (組み込んだエンコーダは `rc_max_rate` を読まない。`hwArgs` の説明)。
++ * 段を下げたライブでは段の値を平均に渡す (`liveHwArgs`)
++ */
++function nvmpiRate(bps: number): string[] {
++  return ["-rc", "vbr", "-b:v", String(bps)];
++}
++
+ /**
+  * NVENC と AMF のレート制御の引数。**VBR で、平均を表の値に寄せる** (MPP の VBR と違い、平均を目指す)。
+  * `rc` は NVENC が `vbr`、AMF がピークを抑えた `vbr_peak`。
+@@ -839,6 +875,20 @@ export function liveHwArgs(
+       ],
+     };
+   }
++  if (way.kind === "nvmpi") {
++    // 上限で止める指定が無いので、段を下げたら平均を段の値にする (上限はエンコーダ任せ)
++    return {
++      input: base.device,
++      filter: base.filter,
++      encoder: [
++        `${codec}_nvmpi`,
++        ...nvmpiRate(bps),
++        // ライブの申告 (avc1.640029 = High・レベル 4.1) に出力を合わせる。nvmpi の既定は
++        // Main・レベル 5.1 で、申告と食い違うと Chromium 系が映像を受け付けない (2026-11-28)
++        ...(codec === "h264" ? ["-profile:v", "high", "-level", "4.1"] : []),
++      ],
++    };
++  }
+   if (way.kind === "qsv") {
+     // 録画の遅くても画質を取る指定 (`-preset veryslow`) はやめ、速い段にして先積みを止める。ICQ は録画と同じ値
+     return {
+@@ -1225,6 +1275,7 @@ function emptyDevice(path: string, label: string): HwDevice {
+     label,
+     vaapi: [],
+     rkmpp: [],
++    nvmpi: [],
+     nvenc: [],
+     qsv: [],
+     amf: [],
+@@ -1240,6 +1291,9 @@ function emptyDevice(path: string, label: string): HwDevice {
+ /** Rockchip MPP で試すコーデック。RK3588 は AV1 をエンコードできない (並びは HW_CODECS と同じ) */
+ const RKMPP_CODECS = ["hevc", "h264"] as const;
+ 
++/** Jetson (nvmpi) で試すコーデック。Jetson のエンコーダに AV1 は無い (並びは HW_CODECS と同じ) */
++const NVMPI_CODECS = ["hevc", "h264"] as const;
++
+ /** VideoToolbox で試すコーデック。VideoToolbox に AV1 のエンコーダは無い (並びは HW_CODECS と同じ) */
+ const VIDEOTOOLBOX_CODECS = ["hevc", "h264"] as const;
+ 
+@@ -1441,6 +1495,20 @@ async function probeLinux(): Promise<HwDevice[]> {
+     }
+     devices.push(device);
+   }
++  /*
++   * **Jetson (nvmpi) は `/dev/nvmap` があるときだけ、H.264 と H.265 だけ試す** (Jetson のエンコーダに AV1 は無い)。
++   * Rockchip と同じく別の 1 行にする。エンコーダを組み込んでいない ffmpeg では試しのエンコードが落ちて使わないだけ。
++   * libnvmpi が Tegra のデバイスを開けない環境 (コンテナにデバイスを渡していない等) でも同じく落ちるだけ
++   */
++  if (existsSync(config.nvmpiDevice)) {
++    const path = config.nvmpiDevice;
++    const device = emptyDevice(path, `${basename(path)} (Jetson)`);
++    for (const codec of NVMPI_CODECS) {
++      if (await tryWay({ device: path, kind: "nvmpi" }, codec))
++        device.nvmpi.push(codec);
++    }
++    devices.push(device);
++  }
+   return devices;
+ }
+ 
+@@ -1584,7 +1652,7 @@ function describe(devices: HwDevice[]): string {
+         .length === 0
+         ? "MediaCodec のハードウェアのエンコーダが見つかりません。ソフトウェアでエンコードします"
+         : "MediaCodec のハードウェアのエンコーダでエンコードできません。ソフトウェアでエンコードします";
+-    return `GPU が見つかりません (${config.hwDevices} に該当するデバイスも、NVIDIA の GPU (${config.nvidiaDir}/nvidia0 など) も、${config.rkmppDevice} もありません)。ソフトウェアでエンコードします`;
++    return `GPU が見つかりません (${config.hwDevices} に該当するデバイスも、NVIDIA の GPU (${config.nvidiaDir}/nvidia0 など) も、${config.rkmppDevice} も、${config.nvmpiDevice} もありません)。ソフトウェアでエンコードします`;
+   }
+   const usable = devices.filter((d) =>
+     HW_KINDS.some((kind) => d[kind].length > 0),
+diff --git a/src/lib/server/live.ts b/src/lib/server/live.ts
+index 3d7ed5c..41db91a 100644
+--- a/src/lib/server/live.ts
++++ b/src/lib/server/live.ts
+@@ -509,6 +509,18 @@ function broadcastFilters(smooth: boolean): string[] {
+   return smooth ? [deinterlace(true)] : [deinterlace(false), "fps=30000/1001"];
+ }
+ 
++/**
++ * ライブのインタレ解除のフィルタ。設定 (`settings.liveDeint`) で「しない」(`off`) を
++ * 選んでいるときは解除を挟まず、29.97 にそろえるだけにする。織り目のままになる代わりに、
++ * CPU のいちばん重い処理が消える。「1 コマずつ」(`frame`) のときは `smooth` が false で
++ * 届くので、`broadcastFilters` の 30 コマ側になる
++ */
++function liveBroadcastFilters(smooth: boolean): string[] {
++  return settings().liveDeint === "off"
++    ? ["fps=30000/1001"]
++    : broadcastFilters(smooth);
++}
++
+ /**
+  * 映像のエンコード方式。**見ている人が選べる** (`LiveCodec`)。
+  *
+@@ -590,7 +602,9 @@ export function videoArgs(
+   half = false,
+ ): { input: string[]; filter: string; encoder: string[] } {
+   if (rung !== 0) return rungVideo(codec, hw, interlaced, rung, fps);
+-  const smooth = !(half && interlaced);
++  // 設定のインタレ解除の出し方 (`liveDeint`)。「1 コマずつ」か「しない」なら 59.94p にしない
++  const smooth =
++    !(half && interlaced) && (!interlaced || settings().liveDeint === "field");
+   // キーフレームは放送 (60 コマ。半分に間引けば 30 コマ) で 1 秒ごと。合流の待ちはキーフレームの間隔で決まる。
+   // エンコード済みの録画の変換 (`interlaced` が false) は元のコマ数に関係なく 60 コマごと
+   const gop = smooth ? "60" : "30";
+@@ -606,7 +620,7 @@ export function videoArgs(
+       // デコードから GPU なら CPU のインタレ解除は挟まない (挟むとフレームを GPU から CPU へ移すことになる)
+       filter: (hw.full && interlaced
+         ? gpu.filter
+-        : [...(interlaced ? broadcastFilters(smooth) : []), ...gpu.filter]
++        : [...(interlaced ? liveBroadcastFilters(smooth) : []), ...gpu.filter]
+       ).join(","),
+       // -g はソフトウェアと揃える
+       encoder: [
+@@ -621,7 +635,7 @@ export function videoArgs(
+   if (codec === "hevc") throw new Error("H.265 は GPU でだけエンコードします");
+   return {
+     input: [],
+-    filter: interlaced ? broadcastFilters(smooth).join(",") : "",
++    filter: interlaced ? liveBroadcastFilters(smooth).join(",") : "",
+     encoder: softwareArgs(codec, gop),
+   };
+ }
+@@ -721,13 +735,20 @@ function rungVideo(
+   // 元のコマ数のまま出すか (エンコード済みで、元が段のコマ数以下)
+   const keep = !interlaced && fps !== null && fps > 0 && fps <= spec.fps;
+   const gop = ["-g", String(keep ? Math.max(1, Math.round(fps)) : spec.fps)];
++  // nvmpi は幅 714–720 のフレームで異常終了する (実測。1440×1080 の局を 540p に
++  // 縮めると幅がちょうど 720 になる)。nvmpi のときだけ、その幅域を 736 に寄せる
++  // (scale が SAR を付け替えるので、表示の縦横比は変わらない)
++  const scale =
++    hw?.way.kind === "nvmpi"
++      ? `scale=w='if(between(2*trunc(iw*${spec.height}/ih/2),700,730),736,2*trunc(iw*${spec.height}/ih/2))':h=${spec.height}`
++      : `scale=-2:${spec.height}`;
+   const cpu = [
+     ...(interlaced
+       ? broadcastFilters(false)
+       : keep
+         ? []
+         : [`fps=${spec.fps * 1000}/1001`]),
+-    `scale=-2:${spec.height}`,
++    scale,
+   ];
+   if (hw !== null) {
+     const full = hw.full && interlaced;
+@@ -1355,6 +1376,29 @@ export function liveHwFailed(codec: StreamCodec, hw: LiveHw): boolean {
+   return remembered(gpuFailed, hwKey(codec, hw));
+ }
+ 
++/**
++ * ライブの申告 (MSE に渡す codecs 文字列)。**nvmpi の出力は `codecsFor` の固定の申告と
++ * 食い違う** (2026-11-28 実測。H.264 は申告 `avc1.640029` に対して実際は `avc1.640c2a`、
++ * H.265 は申告 `hvc1.1.6.L123` に対して実際は `hvc1.1.2.L120`)。MSE は合っていないと
++ * 受け取らないので、nvmpi でエンコードする見込みのときは実測の文字列を申告する。
++ * 見込みは実際に選ぶときと同じ決め方で見る (`liveHwAvailable`。順番は進めない)。
++ * 放送の HEVC を写すとき (`broadcast` が `hevc`) はエンコードしないので申告はそのまま
++ */
++function liveCodecs(
++  codec: LiveCodec | "audio",
++  broadcast: BroadcastCodec,
++): string {
++  if (
++    broadcast !== "hevc" &&
++    (codec === "h264" || codec === "hevc") &&
++    liveHwAvailable(codec, true)?.way.kind === "nvmpi"
++  )
++    return codec === "h264"
++      ? 'video/mp4; codecs="avc1.640c2a,mp4a.40.2"'
++      : 'video/mp4; codecs="hvc1.1.2.L120,mp4a.40.2"';
++  return codecsFor(codec, broadcast);
++}
++
+ /**
+  * GPU でエンコードできなかった経路を覚える。しばらくは `pickLiveHw` がソフトウェアを返す。
+  *
+@@ -2122,7 +2166,10 @@ class Session {
+           : (this.channel.split("@")[0] ?? this.channel),
+       // 受けた局はライブの答えだけに載せる (追っかけには付けない)
+       ...(this.source === undefined ? { serviceId: this.serviceId } : {}),
+-      codecs: codecsFor(this.codec, this.hevcVideo ? "hevc" : "mpeg2"),
++      codecs:
++        this.source === undefined
++          ? liveCodecs(this.codec, this.hevcVideo ? "hevc" : "mpeg2")
++          : codecsFor(this.codec, this.hevcVideo ? "hevc" : "mpeg2"),
+       codec: this.codec,
+       raw: this.raw,
+       rung: this.rung,
+@@ -4946,7 +4993,7 @@ export function attend(connection: Connection): void {
+             channelType,
+             channel,
+             serviceId,
+-            codecs: codecsFor(codec, broadcast),
++            codecs: liveCodecs(codec, broadcast),
+             codec,
+             raw,
+             rung,
+diff --git a/src/lib/server/settings.ts b/src/lib/server/settings.ts
+index 8d271ba..20d591f 100644
+--- a/src/lib/server/settings.ts
++++ b/src/lib/server/settings.ts
+@@ -50,6 +50,14 @@ interface Settings {
+    * H.265 は GPU でだけエンコードするので、どの GPU でも H.265 を外すと、ライブで H.265 を出さない (`live.liveHevc`)
+    */
+   liveHwAllow: HwAllow;
++  /**
++   * **ライブ (と追っかけ) のインタレ解除の出し方。** `field` は 1 フィールドから 1 コマ作る
++   * 59.94p (既定。今までどおり)、`frame` は 1 コマずつ出して 29.97p、`off` は解除しない。
++   * 解除は CPU の `bwdif` で、非力な機材ではエンコード全体が実時間に追いつかなくなる。
++   * そのときの逃げ道として選べるようにしてある (`server/live.ts` の `videoArgs`)。
++   * 録画のエンコードは読まない (あちらは実時間に追いつく必要がなく、コマ数は中身で決める)
++   */
++  liveDeint: LiveDeint;
+   /** エンコードするか。**コーデックの選択から決まる** (`none` 以外なら する) */
+   encode: boolean;
+   /** エンコードしたあとも元の TS を残すか */
+@@ -116,6 +124,14 @@ interface Settings {
+   seasonal: boolean;
+ }
+ 
++/** ライブのインタレ解除の出し方 (`Settings.liveDeint`) */
++export type LiveDeint = "field" | "frame" | "off";
++
++/** インタレ解除の出し方を読む。`frame`・`off` 以外 (壊れた値・未設定) は既定の `field` */
++export function parseLiveDeint(value: string | undefined): LiveDeint {
++  return value === "frame" || value === "off" ? value : "field";
++}
++
+ /** 本数の上限に選べる幅 */
+ export const TRANSCODE_LIMIT_MAX = 16;
+ 
+@@ -191,6 +207,7 @@ const SETTING_KEYS = [
+   "codec",
+   "hwAllow",
+   "liveHwAllow",
++  "liveDeint",
+   "keepOriginal",
+   "postalCode",
+   "prefecture",
+@@ -225,6 +242,7 @@ export function settings(): Settings {
+     codecs,
+     hwAllow: parseHwAllow(stored("hwAllow")),
+     liveHwAllow: parseHwAllow(stored("liveHwAllow")),
++    liveDeint: parseLiveDeint(stored("liveDeint")),
+     encode: codecs.length > 0,
+     keepOriginal: flag("keepOriginal", false),
+     postalCode: normalizePostalCode(stored("postalCode") ?? ""),
+diff --git a/src/lib/server/viewing.ts b/src/lib/server/viewing.ts
+index 1b4f28e..992d0f1 100644
+--- a/src/lib/server/viewing.ts
++++ b/src/lib/server/viewing.ts
+@@ -6,6 +6,7 @@
+  * 画面と先回り (`live.warm`) が食い違わない
+  */
+ 
++import type { Step } from "../adapt";
+ import { indoorHost } from "../host";
+ import type { LiveCodec } from "../live";
+ import {
+@@ -16,6 +17,7 @@ import {
+   type LiveChoice,
+   type LiveFormat,
+   readChoice,
++  readRungPin,
+ } from "../live-choice";
+ import { parseRung, type Rung } from "../rungs";
+ import {
+@@ -210,6 +212,8 @@ interface Kept {
+   channel?: string;
+   audio?: string;
+   choice: LiveChoice;
++  /** 解像度の固定 (端末ごと)。無い・読めなければ固定しない (自動で上げ下げする) */
++  rungPin?: Step | null;
+ }
+ 
+ /**
+@@ -238,6 +242,8 @@ export function readKept(
+     }
+     const id = saved["serviceId"];
+     if (typeof id === "number" && Number.isInteger(id)) kept.serviceId = id;
++    const pin = readRungPin(saved["rung"]);
++    if (pin !== null) kept.rungPin = pin;
+     return kept;
+   } catch {
+     return { choice: "auto" };
+diff --git a/src/routes/chase/[id]/+page.svelte b/src/routes/chase/[id]/+page.svelte
+index ec7fedc..a6a5f5e 100644
+--- a/src/routes/chase/[id]/+page.svelte
++++ b/src/routes/chase/[id]/+page.svelte
+@@ -22,6 +22,7 @@
+     JIKKYO,
+     PAUSE,
+     PLAY,
++    RESOLUTION,
+     SOUND_OFF,
+     SPEED,
+   } from "#lib/components/player/icons.js";
+@@ -38,6 +39,7 @@
+   import {
+     liveAudio,
+     liveCodec,
++    liveRung,
+     liveSubtitle,
+     muteRow,
+     speedRow,
+@@ -482,6 +484,7 @@
+             {fullscreen}
+             {stage}
+             codec={liveCodec(CODEC, player)}
++            rung={liveRung(RESOLUTION, player)}
+             audio={liveAudio(AUDIO, player)}
+             subtitle={liveSubtitle(CAPTION, player)}
+             jikkyo={data.jikkyoAllowed
+diff --git a/src/routes/live/+page.server.ts b/src/routes/live/+page.server.ts
+index d9bcd1e..0cae563 100644
+--- a/src/routes/live/+page.server.ts
++++ b/src/routes/live/+page.server.ts
+@@ -188,6 +188,8 @@ export function load(event) {
+     ticket: start === null ? null : issue(),
+     /** コーデックのメニューで選んでいるもの (端末ごと。`LAST_COOKIE`) */
+     choice: kept.choice,
++    /** 解像度の固定 (端末ごと。`LAST_COOKIE`)。固定していなければ null (自動で上げ下げする) */
++    rungPin: kept.rungPin ?? null,
+     /** 開いた名前が家の中か (`#lib/host.ts` の `indoorHost`)。「自動」の形式を画面が決めるのに使う */
+     indoor: viewing.indoor,
+     /** ライブで H.265 を出せるか (ライブのエンコーダが GPU のときだけ。`viewing.viewingOptions`) */
+diff --git a/src/routes/live/+page.svelte b/src/routes/live/+page.svelte
+index 27ebeba..8fc1d65 100644
+--- a/src/routes/live/+page.svelte
++++ b/src/routes/live/+page.svelte
+@@ -35,6 +35,7 @@
+     PAUSE,
+     PLAY,
+     RECORD,
++    RESOLUTION,
+     SOUND_OFF,
+     SPEED,
+   } from "#lib/components/player/icons.js";
+@@ -55,6 +56,7 @@
+   import {
+     liveAudio,
+     liveCodec,
++    liveRung,
+     liveSubtitle,
+     muteRow,
+     speedRow,
+@@ -128,6 +130,7 @@
+     confirm: drive.confirm,
+     // 選んでいるもの (覚えている選択)、開いた名前が家の中か、H.265 を出せるか、その場でエンコードできるコーデック。どれもサーバが決める (`+page.server.ts`)
+     choice: untrack(() => data.choice),
++    rungPin: untrack(() => data.rungPin),
+     indoor: untrack(() => data.indoor),
+     hevc: untrack(() => data.hevc),
+     liveCodecs: untrack(() => data.liveCodecs),
+@@ -898,6 +901,7 @@
+                   }
+                 : undefined}
+               codec={liveCodec(CODEC, player)}
++              rung={liveRung(RESOLUTION, player)}
+               audio={liveAudio(AUDIO, player)}
+               subtitle={liveSubtitle(CAPTION, player)}
+             />
+diff --git a/src/routes/settings/recording/+page.server.ts b/src/routes/settings/recording/+page.server.ts
+index 7164be9..446a5e3 100644
+--- a/src/routes/settings/recording/+page.server.ts
++++ b/src/routes/settings/recording/+page.server.ts
+@@ -18,6 +18,7 @@ import {
+   probe,
+ } from "#lib/server/hwenc.js";
+ import {
++  parseLiveDeint,
+   parseTranscodeLimit,
+   saveSettings,
+   settings,
+@@ -115,6 +116,10 @@ export const actions = {
+       LIVE_CODECS.map((codec) => codec.id),
+       settings().liveHwAllow,
+     );
++    // ライブのインタレ解除の出し方。欄が無ければ前のまま (parseLiveDeint が壊れた値を既定に寄せる)
++    const rawDeint = form.get("liveDeint");
++    const liveDeint =
++      rawDeint === null ? undefined : parseLiveDeint(String(rawDeint));
+     saveSettings({
+       // 並びは HW_CODECS のまま (AV1 → H.265 → H.264)
+       codecs,
+@@ -122,6 +127,7 @@ export const actions = {
+       hwAllow,
+       liveHwAllow,
+       ...(transcodeLimit === undefined ? {} : { transcodeLimit }),
++      ...(liveDeint === undefined ? {} : { liveDeint }),
+     });
+     return { success: true, saved: true };
+   },
+diff --git a/src/routes/settings/recording/+page.svelte b/src/routes/settings/recording/+page.svelte
+index d33febb..ba90a09 100644
+--- a/src/routes/settings/recording/+page.svelte
++++ b/src/routes/settings/recording/+page.svelte
+@@ -319,6 +319,41 @@
+             {/snippet}
+           </Lead>
+         </div>
++        <!--
++          ライブのインタレ解除の出し方 (`liveDeint`)。解除は CPU の bwdif で、
++          非力な機材ではライブが実時間に追いつかなくなるので、逃げ道として選べるようにしてある
++        -->
++        <div class="field">
++          <span class="field-label">ライブのインタレ解除</span>
++          <select
++            name="liveDeint"
++            class="narrow"
++            aria-label="ライブのインタレ解除"
++          >
++            <option value="field" selected={recording.liveDeint === "field"}>
++              59.94 コマ (フィールドごと)
++            </option>
++            <option value="frame" selected={recording.liveDeint === "frame"}>
++              29.97 コマ (フレームごと)
++            </option>
++            <option value="off" selected={recording.liveDeint === "off"}>
++              しない
++            </option>
++          </select>
++          <Lead>
++            放送 (1080i) をライブで変換するときの、インタレ解除の出し方です
++            {#snippet more()}
++              <p>
++                インタレ解除は CPU で行うので、非力な機材ではエンコードが
++                実時間に追いつかなくなることがあります。そのときは
++                「29.97 コマ」にすると処理が軽くなります。「しない」は
++                いちばん軽い代わりに、動きのある映像で縞 (織り目) が出ます。
++                録画のエンコードには効きません (あちらは実時間に追いつく
++                必要がなく、コマ数は中身で決めます)。
++              </p>
++            {/snippet}
++          </Lead>
++        </div>
+         <div class="field">
+           <span class="field-label">元の TS</span>
+           <CheckRow

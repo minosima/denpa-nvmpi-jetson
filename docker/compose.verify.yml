@@ -1,0 +1,41 @@
+# denpa nvmpi 検証用スタック。本番 (~/denpa) とは完全に別にする:
+# - イメージは denpa-nvmpi:2.61.0 (nvmpi 入り自前ビルド)
+# - ポートは 3001 (本番は 3000)
+# - ボリュームは denpa-nvmpi-* で分ける (本番の DB・録画には触らない)
+# - チューナーエージェントは入れない (本番のエージェントがチューナーを掴んでいる。
+#   検証の目的は起動時の hwenc 検出とエンコード経路の確認で、チューナーは要らない)
+# - Tegra のデバイスを devices: で渡す (hwenc の nvmpi 検出は /dev/nvmap の有無で判断する)
+name: denpa-nvmpi
+
+services:
+  denpa:
+    image: denpa-nvmpi:2.61.0
+    restart: "no"
+    environment:
+      TZ: Asia/Tokyo
+      # 本番と同じ LAN 範囲に、検証用に Tailscale の範囲を足す。
+      # 次の行は名称のままでは動かないので、使う環境の実際のアドレス帯
+      # (CIDR 表記) に置き換えてから使うこと
+      TRUSTED_NETWORKS: 自宅IPアドレス帯,自宅のその他プライベートアドレス帯,Tailscaleのアドレス帯
+    volumes:
+      - denpa-nvmpi-data:/data
+      - denpa-nvmpi-recorded:/media/raw
+      - denpa-nvmpi-library:/media/encoded
+    ports:
+      - "3001:3000"
+    devices:
+      - /dev/nvmap:/dev/nvmap
+      - /dev/nvhost-ctrl:/dev/nvhost-ctrl
+      - /dev/nvhost-msenc:/dev/nvhost-msenc
+      - /dev/nvhost-vic:/dev/nvhost-vic
+      - /dev/nvhost-ctrl-gpu:/dev/nvhost-ctrl-gpu
+      - /dev/nvhost-gpu:/dev/nvhost-gpu
+      - /dev/nvhost-ctxsw-gpu:/dev/nvhost-ctxsw-gpu
+      - /dev/nvhost-prof-gpu:/dev/nvhost-prof-gpu
+      - /dev/nvhost-sched-gpu:/dev/nvhost-sched-gpu
+      - /dev/nvhost-tsg-gpu:/dev/nvhost-tsg-gpu
+
+volumes:
+  denpa-nvmpi-data:
+  denpa-nvmpi-recorded:
+  denpa-nvmpi-library:

@@ -1,0 +1,84 @@
+# denpa の ffmpeg 段 (Dockerfile の AS ffmpeg) を Jetson Nano 向けに変えたもの。
+# 上流との差分:
+# - Rockchip MPP は組まない (対象ハードウェアが無い)。代わりに nvmpi を有効化する
+# - nvmpi の glue は denpa の patches/ 機構で当てる (patches/ffmpeg-nvmpi.patch)
+# - libnvmpi 本体はコンテナの g++14 で組むと終了処理で落ちることが分かっているため、
+#   ホスト (L4T) で組んだ実績のあるバイナリを nvmpi-prebuilt/ から同梱する。
+#   リンク時に要る tegra ライブラリ一式も tegra-link/ から /opt/tegra-libs に置き、
+#   rpath-link でだけ参照する (出来上がりの .so には焼き込まない)
+# - FFmpeg のソースは ffmpeg.org が低速なため GitHub の n9.1 タグのアーカイブを使う
+#   (最小構成のビルドで検証済みの木)
+FROM docker.io/library/debian:trixie-slim
+SHELL ["/bin/bash", "-c"]
+ENV CURL="curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20"
+ENV DEV="curl ca-certificates build-essential cmake pkg-config nasm patch zlib1g-dev libx264-dev libdav1d-dev libva-dev libzimg-dev"
+ENV FFMPEG_VERSION=9.1
+ARG SVT_AV1_VERSION=v4.3.0
+ARG OPUS_VERSION=1.6.1
+COPY patches/ /patches/
+COPY nvmpi-prebuilt/ /opt/nvmpi/
+COPY tegra-link/tegra/ /opt/tegra-libs/tegra/
+COPY tegra-link/tegra-egl/ /opt/tegra-libs/tegra-egl/
+COPY tegra-link/egl/ /opt/tegra-libs/egl/
+ENV PKG_CONFIG_PATH=/opt/nvmpi/lib/pkgconfig
+RUN apt-get update && \
+    apt-get -y --no-install-recommends install $DEV && \
+    mkdir /tmp/opus && cd /tmp/opus && \
+    $CURL https://downloads.xiph.org/releases/opus/opus-${OPUS_VERSION}.tar.gz | tar -xz --strip-components=1 && \
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+      -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF && \
+    cmake --build build -j$(nproc) && cmake --install build && \
+    mkdir -p /out/doc/opus && cp COPYING /out/doc/opus/ && \
+    mkdir /tmp/svtav1 && cd /tmp/svtav1 && \
+    $CURL https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/${SVT_AV1_VERSION}/SVT-AV1-${SVT_AV1_VERSION}.tar.gz | tar -xz --strip-components=1 && \
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DBUILD_APPS=OFF \
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON && \
+    cmake --build build -j$(nproc) && cmake --install build && \
+    mkdir -p /out/doc/svt-av1 && cp LICENSE.md PATENTS.md /out/doc/svt-av1/ && \
+    mkdir /tmp/ffmpeg_sources && cd /tmp/ffmpeg_sources && \
+    $CURL https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/refs/tags/n${FFMPEG_VERSION} | tar -xz --strip-components=1 && \
+    for p in /patches/ffmpeg-*.patch; do [ -e "$p" ] || continue; patch -p1 --fuzz=0 < "$p"; done && \
+    ./configure \
+      --enable-gpl \
+      --enable-version3 \
+      --enable-shared \
+      --disable-static \
+      --enable-rpath \
+      --pkg-config-flags="--static" \
+      --enable-libopus \
+      --enable-libsvtav1 \
+      --enable-libx264 \
+      --enable-libdav1d \
+      --enable-libzimg \
+      --enable-vaapi \
+      --enable-nvmpi \
+      --extra-ldflags="-Wl,-rpath-link,/opt/tegra-libs/tegra -Wl,-rpath-link,/opt/tegra-libs/tegra-egl -Wl,-rpath-link,/opt/tegra-libs/egl/usr/lib/aarch64-linux-gnu" \
+      --disable-everything \
+      --disable-network \
+      --enable-decoder=mpeg2video,h264,aac,opus,libdav1d,png,mjpeg,webp,hevc,ac3,eac3,mp2,aac_latm,wrapped_avframe,pcm_s16le \
+      --enable-encoder=libsvtav1,libx264,libopus,aac,h264_vaapi,av1_vaapi,hevc_vaapi,h264_nvmpi,hevc_nvmpi,mpeg2video,mjpeg,rawvideo,wrapped_avframe,pcm_s16le \
+      --enable-hwaccel=mpeg2_vaapi,h264_vaapi \
+      --enable-demuxer=mpegts,matroska,mov,ffmetadata,image2,png_pipe,jpeg_pipe,webp_pipe \
+      --enable-muxer=matroska,mp4,adts,avif,rawvideo,null,image2,mpegts \
+      --enable-parser=mpegvideo,h264,aac,av1,opus,png,mjpeg,webp,hevc,ac3,mpegaudio,aac_latm \
+      --enable-bsf=aac_adtstoasc,extract_extradata \
+      --enable-filter=buffer,buffersink,abuffer,abuffersink,null,anull,format,aformat,scale,aresample,trim,atrim,fps,transpose,hflip,vflip,rotate,bwdif,setsar,scdet,metadata,ametadata,silencedetect,channelsplit,pan,hwupload,deinterlace_vaapi,scale_vaapi,crop,split,vstack,field,separatefields,signalstats,thumbnail,nullsrc,testsrc2,sine,telecine,tinterlace,noise,overlay,setparams,zscale,tonemap \
+      --enable-indev=lavfi \
+      --enable-protocol=file,pipe \
+    && \
+    make -j$(nproc) && make install
+# /out への収集はコンパイルとは別の段に分ける (2026-11-27 の初回失敗を受けた変更:
+# 収集だけの失敗でコンパイル全体をやり直さないため)。
+# ここではエンコーダの有無を確認しない。Tegra のライブラリは読み込み時に
+# ハードウェアを触りに行く (nvrm チャネル・VIC セッション) ため、デバイスの無い
+# docker build の中では ffmpeg がエンコーダ一覧を出せない (2026-11-27 に実測。
+# デバイスを渡したコンテナでは h264_nvmpi・hevc_nvmpi とも一覧に出る)。
+# 確認はビルド後に、デバイスを渡したコンテナでイメージを動かして行う。
+RUN mkdir -p /out/bin /out/lib /out/doc && \
+    cp /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /out/bin/ && \
+    for lib in /usr/local/lib/lib*.so.*; do \
+      soname=$(objdump -p "$lib" | awk '$1 == "SONAME" { print $2 }'); \
+      if [ "$soname" = "$(basename "$lib")" ]; then cp -L "$lib" /out/lib/; fi; \
+    done && \
+    cp /opt/nvmpi/lib/libnvmpi.so.1.0.0 /out/lib/libnvmpi.so.1 && \
+    rm -rf /var/lib/apt/lists/* /tmp/*

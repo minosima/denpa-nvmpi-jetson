@@ -1,0 +1,447 @@
+--- a/configure
++++ b/configure
+@@ -365,6 +365,7 @@
+   --disable-nvdec          disable Nvidia video decoding acceleration (via hwaccel) [autodetect]
+   --disable-nvenc          disable Nvidia video encoding code [autodetect]
+   --enable-rkmpp           enable Rockchip Media Process Platform code [no]
++  --enable-nvmpi           enable NVIDIA Jetson Multimedia API (nvmpi) code [no]
+   --disable-v4l2-m2m       disable V4L2 mem2mem code [autodetect]
+   --disable-vaapi          disable Video Acceleration API (mainly Unix/Intel) code [autodetect]
+   --disable-vdpau          disable Nvidia Video Decode and Presentation API for Unix code [autodetect]
+@@ -2048,6 +2049,7 @@
+     $EXTERNAL_LIBRARY_GPLV3_LIST
+     cairo
+     chromaprint
++    nvmpi
+     gcrypt
+     gnutls
+     jni
+@@ -3620,6 +3622,7 @@
+ h264_rkmpp_decoder_deps="rkmpp"
+ h264_rkmpp_decoder_select="h264_mp4toannexb_bsf"
+ h264_rkmpp_encoder_deps="rkmpp"
++h264_nvmpi_encoder_deps="nvmpi"
+ h264_vaapi_encoder_select="atsc_a53 cbs_h264 vaapi_encode"
+ h264_vulkan_encoder_select="atsc_a53 cbs_h264 vulkan_encode"
+ h264_v4l2m2m_decoder_deps="v4l2_m2m h264_v4l2_m2m"
+@@ -3645,6 +3648,7 @@
+ hevc_rkmpp_decoder_deps="rkmpp"
+ hevc_rkmpp_decoder_select="hevc_mp4toannexb_bsf"
+ hevc_rkmpp_encoder_deps="rkmpp"
++hevc_nvmpi_encoder_deps="nvmpi"
+ hevc_vaapi_encoder_deps="VAEncPictureParameterBufferHEVC"
+ hevc_vaapi_encoder_select="atsc_a53 cbs_h265 vaapi_encode"
+ hevc_vulkan_encoder_select="atsc_a53 cbs_h265 vulkan_encode"
+@@ -7469,6 +7473,7 @@
+                                { enabled libdrm ||
+                                  die "ERROR: rkmpp requires --enable-libdrm"; }
+                              }
++enabled nvmpi && require_pkg_config nvmpi nvmpi nvmpi.h nvmpi_create_encoder
+ enabled vapoursynth       && require_headers "vapoursynth/VSScript4.h vapoursynth/VapourSynth4.h"
+ 
+ if enabled gcrypt; then
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -449,6 +449,7 @@
+ OBJS-$(CONFIG_H264_QSV_ENCODER)        += qsvenc_h264.o
+ OBJS-$(CONFIG_H264_RKMPP_DECODER)      += rkmppdec.o
+ OBJS-$(CONFIG_H264_RKMPP_ENCODER)      += rkmppenc.o
++OBJS-$(CONFIG_H264_NVMPI_ENCODER)      += nvmpi_enc.o
+ OBJS-$(CONFIG_H264_VAAPI_ENCODER)      += vaapi_encode_h264.o h264_levels.o \
+                                           h2645data.o hw_base_encode_h264.o
+ OBJS-$(CONFIG_H264_VULKAN_ENCODER)     += vulkan_encode.o vulkan_encode_h264.o \
+@@ -479,6 +480,7 @@
+ OBJS-$(CONFIG_HEVC_QSV_ENCODER)        += qsvenc_hevc.o hevc/ps_enc.o
+ OBJS-$(CONFIG_HEVC_RKMPP_DECODER)      += rkmppdec.o
+ OBJS-$(CONFIG_HEVC_RKMPP_ENCODER)      += rkmppenc.o
++OBJS-$(CONFIG_HEVC_NVMPI_ENCODER)      += nvmpi_enc.o
+ OBJS-$(CONFIG_HEVC_VAAPI_ENCODER)      += vaapi_encode_h265.o h265_profile_level.o \
+                                           h2645data.o hw_base_encode_h265.o
+ OBJS-$(CONFIG_HEVC_VULKAN_ENCODER)     += vulkan_encode.o vulkan_encode_h265.o \
+--- a/libavcodec/allcodecs.c
++++ b/libavcodec/allcodecs.c
+@@ -156,12 +156,14 @@
+ extern const FFCodec ff_h264_qsv_decoder;
+ extern const FFCodec ff_h264_rkmpp_decoder;
+ extern const FFCodec ff_h264_rkmpp_encoder;
++extern const FFCodec ff_h264_nvmpi_encoder;
+ extern const FFCodec ff_hap_encoder;
+ extern const FFCodec ff_hap_decoder;
+ extern const FFCodec ff_hevc_decoder;
+ extern const FFCodec ff_hevc_qsv_decoder;
+ extern const FFCodec ff_hevc_rkmpp_decoder;
+ extern const FFCodec ff_hevc_rkmpp_encoder;
++extern const FFCodec ff_hevc_nvmpi_encoder;
+ extern const FFCodec ff_hevc_v4l2m2m_decoder;
+ extern const FFCodec ff_hnm4_video_decoder;
+ extern const FFCodec ff_hq_hqa_decoder;
+--- a/libavcodec/nvmpi_enc.c
++++ b/libavcodec/nvmpi_enc.c
+@@ -0,0 +1,367 @@
++/*
++ * nvmpi encoder glue for FFmpeg 9.1
++ *
++ * Ported from jocover/jetson-ffmpeg's ffmpeg_nvmpi.patch (FFmpeg 4.2) to the
++ * FFmpeg 9.1 internal encoder API (FFCodec + receive_packet), following the
++ * in-tree rkmppenc.c structure. Encoder only; the decoder glue is not ported
++ * because denpa decodes on the CPU by design.
++ *
++ * Differences from the 4.2 glue:
++ *  - FFCodec registration with FF_CODEC_RECEIVE_PACKET_CB instead of the
++ *    removed AVCodec.encode2.
++ *  - Frames are pulled with ff_encode_get_frame(); packets are filled with
++ *    ff_get_encode_buffer() instead of the removed ff_alloc_packet2().
++ *  - nvmpi copies frame data synchronously in nvmpi_encoder_put_frame(), so
++ *    the AVFrame is unref'ed right after the call.
++ *  - nvmpi delivers packets asynchronously through an internal queue and has
++ *    no EOS primitive. After the input EOF, receive() drains the queue with a
++ *    bounded grace wait (1 s) before returning AVERROR_EOF.
++ *  - FF_PROFILE_* names replaced by AV_PROFILE_*; AVOption units use the
++ *    designated .unit field.
++ */
++
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++#include <nvmpi.h>
++
++#include "config_components.h"
++
++#include "avcodec.h"
++#include "codec_internal.h"
++#include "encode.h"
++#include "libavutil/avutil.h"
++#include "libavutil/common.h"
++#include "libavutil/frame.h"
++#include "libavutil/imgutils.h"
++#include "libavutil/log.h"
++#include "libavutil/mem.h"
++#include "libavutil/opt.h"
++
++typedef struct {
++    const AVClass *class;
++    nvmpictx *ctx;
++    AVFrame *frame;
++    int eof_sent;
++    int num_capture_buffers;
++    int profile;
++    int level;
++    int rc;
++    int preset;
++} nvmpiEncodeContext;
++
++static av_cold int nvmpi_encode_init(AVCodecContext *avctx)
++{
++    nvmpiEncodeContext *nvmpi_context = avctx->priv_data;
++    nvEncParam param = { 0 };
++
++    param.width           = avctx->width;
++    param.height          = avctx->height;
++    param.bitrate         = avctx->bit_rate;
++    param.mode_vbr        = 0;
++    param.idr_interval    = 60;
++    param.iframe_interval = 30;
++    param.peak_bitrate    = 0;
++    param.fps_n           = avctx->framerate.num;
++    param.fps_d           = avctx->framerate.den;
++    param.profile         = nvmpi_context->profile & ~AV_PROFILE_H264_INTRA;
++    param.level           = nvmpi_context->level;
++    param.capture_num     = nvmpi_context->num_capture_buffers;
++    param.hw_preset_type  = nvmpi_context->preset;
++    param.insert_spspps_idr = (avctx->flags & AV_CODEC_FLAG_GLOBAL_HEADER) ? 0 : 1;
++
++    if (nvmpi_context->rc == 1)
++        param.mode_vbr = 1;
++
++    if (avctx->qmin >= 0 && avctx->qmax >= 0) {
++        param.qmin = avctx->qmin;
++        param.qmax = avctx->qmax;
++    }
++
++    if (avctx->refs >= 0)
++        param.refs = avctx->refs;
++
++    if (avctx->max_b_frames > 0 && avctx->max_b_frames < 3)
++        param.max_b_frames = avctx->max_b_frames;
++
++    if (avctx->gop_size > 0)
++        param.idr_interval = param.iframe_interval = avctx->gop_size;
++
++    nvmpi_context->frame = av_frame_alloc();
++    if (!nvmpi_context->frame)
++        return AVERROR(ENOMEM);
++
++    if ((avctx->flags & AV_CODEC_FLAG_GLOBAL_HEADER) &&
++        (avctx->codec_id == AV_CODEC_ID_H264 || avctx->codec_id == AV_CODEC_ID_HEVC)) {
++        uint8_t *dst[4];
++        int linesize[4];
++        nvFrame _nvframe = { 0 };
++        nvPacket packet  = { 0 };
++        int i;
++        int ret;
++        nvmpictx *_ctx;
++        nvEncParam hdr_param = param;
++        int is_hevc = (avctx->codec_id == AV_CODEC_ID_HEVC);
++
++        /* The throwaway encoder only has to yield the parameter sets in
++         * its first packet. For HEVC, force in-band insertion so they are
++         * present even though the real stream suppresses them. */
++        if (is_hevc)
++            hdr_param.insert_spspps_idr = 1;
++
++        av_image_alloc(dst, linesize, avctx->width, avctx->height, avctx->pix_fmt, 1);
++
++        _ctx = nvmpi_create_encoder(is_hevc ? NV_VIDEO_CodingHEVC : NV_VIDEO_CodingH264, &hdr_param);
++        i = 0;
++
++        while (1) {
++            _nvframe.payload[0] = dst[0];
++            _nvframe.payload[1] = dst[1];
++            _nvframe.payload[2] = dst[2];
++            _nvframe.payload_size[0] = linesize[0] * avctx->height;
++            _nvframe.payload_size[1] = linesize[1] * avctx->height / 2;
++            _nvframe.payload_size[2] = linesize[2] * avctx->height / 2;
++
++            nvmpi_encoder_put_frame(_ctx, &_nvframe);
++
++            ret = nvmpi_encoder_get_packet(_ctx, &packet);
++
++            if (ret < 0)
++                continue;
++
++            if (!is_hevc) {
++                /* find idr index 0x0000000165 */
++                while ((packet.payload[i] != 0 || packet.payload[i + 1] != 0 ||
++                        packet.payload[i + 2] != 0 || packet.payload[i + 3] != 0x01 ||
++                        packet.payload[i + 4] != 0x65)) {
++                    i++;
++                }
++            } else {
++                /* find the first IDR slice NAL (type 19/20); everything
++                 * before its start code is the VPS/SPS/PPS extradata */
++                int found = -1;
++                int j;
++                for (j = 0; j + 5 < packet.payload_size; j++) {
++                    int sc_len;
++                    int nal_type;
++                    if (packet.payload[j] == 0 && packet.payload[j + 1] == 0 &&
++                        packet.payload[j + 2] == 0 && packet.payload[j + 3] == 1)
++                        sc_len = 4;
++                    else if (packet.payload[j] == 0 && packet.payload[j + 1] == 0 &&
++                             packet.payload[j + 2] == 1)
++                        sc_len = 3;
++                    else
++                        continue;
++                    nal_type = (packet.payload[j + sc_len] >> 1) & 0x3F;
++                    if (nal_type == 19 || nal_type == 20) {
++                        found = j;
++                        break;
++                    }
++                }
++                if (found <= 0) {
++                    nvmpi_encoder_close(_ctx);
++                    av_freep(&dst[0]);
++                    return AVERROR_INVALIDDATA;
++                }
++                i = found;
++            }
++
++            avctx->extradata_size = i;
++            avctx->extradata = av_mallocz(avctx->extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
++            memcpy(avctx->extradata, packet.payload, avctx->extradata_size);
++            memset(avctx->extradata + avctx->extradata_size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
++
++            break;
++        }
++
++        nvmpi_encoder_close(_ctx);
++        av_freep(&dst[0]);
++    }
++
++    if (avctx->codec_id == AV_CODEC_ID_H264)
++        nvmpi_context->ctx = nvmpi_create_encoder(NV_VIDEO_CodingH264, &param);
++    else if (avctx->codec_id == AV_CODEC_ID_HEVC)
++        nvmpi_context->ctx = nvmpi_create_encoder(NV_VIDEO_CodingHEVC, &param);
++
++    if (!nvmpi_context->ctx)
++        return AVERROR_EXTERNAL;
++
++    return 0;
++}
++
++static int nvmpi_send_frame(nvmpiEncodeContext *nvmpi_context, const AVFrame *frame)
++{
++    nvFrame _nvframe = { 0 };
++
++    _nvframe.payload[0] = frame->data[0];
++    _nvframe.payload[1] = frame->data[1];
++    _nvframe.payload[2] = frame->data[2];
++
++    _nvframe.payload_size[0] = frame->linesize[0] * frame->height;
++    _nvframe.payload_size[1] = frame->linesize[1] * frame->height / 2;
++    _nvframe.payload_size[2] = frame->linesize[2] * frame->height / 2;
++
++    _nvframe.linesize[0] = frame->linesize[0];
++    _nvframe.linesize[1] = frame->linesize[1];
++    _nvframe.linesize[2] = frame->linesize[2];
++
++    _nvframe.timestamp = frame->pts;
++
++    return nvmpi_encoder_put_frame(nvmpi_context->ctx, &_nvframe);
++}
++
++static int nvmpi_receive(AVCodecContext *avctx, AVPacket *pkt)
++{
++    nvmpiEncodeContext *nvmpi_context = avctx->priv_data;
++    AVFrame *frame = nvmpi_context->frame;
++    int drain_wait_ms = 0;
++
++    while (1) {
++        nvPacket packet = { 0 };
++
++        if (nvmpi_encoder_get_packet(nvmpi_context->ctx, &packet) >= 0) {
++            int ret = ff_get_encode_buffer(avctx, pkt, packet.payload_size, 0);
++            if (ret < 0)
++                return ret;
++
++            memcpy(pkt->data, packet.payload, packet.payload_size);
++            pkt->dts = pkt->pts = packet.pts;
++
++            if (packet.flags & AV_PKT_FLAG_KEY)
++                pkt->flags |= AV_PKT_FLAG_KEY;
++
++            return 0;
++        }
++
++        if (nvmpi_context->eof_sent) {
++            /* The encoder delivers through a queue filled by its own thread
++             * and has no EOS call; give the tail packets a bounded grace
++             * period before declaring the stream drained. */
++            if (drain_wait_ms >= 1000)
++                return AVERROR_EOF;
++            usleep(5000);
++            drain_wait_ms += 5;
++            continue;
++        }
++
++        if (!frame->buf[0]) {
++            int ret = ff_encode_get_frame(avctx, frame);
++            if (ret == AVERROR_EOF) {
++                nvmpi_context->eof_sent = 1;
++                continue;
++            }
++            if (ret < 0)
++                return ret;
++        }
++
++        if (frame->buf[0]) {
++            int ret = nvmpi_send_frame(nvmpi_context, frame);
++            av_frame_unref(frame);
++            if (ret < 0)
++                return AVERROR_EXTERNAL;
++        }
++    }
++}
++
++static av_cold int nvmpi_encode_close(AVCodecContext *avctx)
++{
++    nvmpiEncodeContext *nvmpi_context = avctx->priv_data;
++
++    if (nvmpi_context->ctx) {
++        nvmpi_encoder_close(nvmpi_context->ctx);
++        nvmpi_context->ctx = NULL;
++    }
++    av_frame_free(&nvmpi_context->frame);
++
++    return 0;
++}
++
++static const FFCodecDefault nvmpi_defaults[] = {
++    { "b",     "2M" },
++    { "qmin",  "-1" },
++    { "qmax",  "-1" },
++    { "qdiff", "-1" },
++    { "qblur", "-1" },
++    { "qcomp", "-1" },
++    { "g",     "50" },
++    { "bf",    "0"  },
++    { "refs",  "0"  },
++    { NULL },
++};
++
++#define OFFSET(x) offsetof(nvmpiEncodeContext, x)
++#define VE AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
++
++static const AVOption nvmpi_options[] = {
++    { "num_capture_buffers", "Number of buffers in the capture context", OFFSET(num_capture_buffers), AV_OPT_TYPE_INT, { .i64 = 10 }, 1, 32, VE },
++    { "profile", "Set the encoding profile", OFFSET(profile), AV_OPT_TYPE_INT, { .i64 = AV_PROFILE_UNKNOWN }, AV_PROFILE_UNKNOWN, AV_PROFILE_H264_HIGH, VE, .unit = "profile" },
++        { "baseline", "", 0, AV_OPT_TYPE_CONST, { .i64 = AV_PROFILE_H264_BASELINE }, 0, 0, VE, .unit = "profile" },
++        { "main",     "", 0, AV_OPT_TYPE_CONST, { .i64 = AV_PROFILE_H264_MAIN },     0, 0, VE, .unit = "profile" },
++        { "high",     "", 0, AV_OPT_TYPE_CONST, { .i64 = AV_PROFILE_H264_HIGH },     0, 0, VE, .unit = "profile" },
++    { "level", "Profile Level", OFFSET(level), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 62, VE, .unit = "level" },
++        { "auto", "", 0, AV_OPT_TYPE_CONST, { .i64 = 0  }, 0, 0, VE, .unit = "level" },
++        { "1.0",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 10 }, 0, 0, VE, .unit = "level" },
++        { "1.1",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 11 }, 0, 0, VE, .unit = "level" },
++        { "1.2",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 12 }, 0, 0, VE, .unit = "level" },
++        { "1.3",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 13 }, 0, 0, VE, .unit = "level" },
++        { "2.0",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 20 }, 0, 0, VE, .unit = "level" },
++        { "2.1",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 21 }, 0, 0, VE, .unit = "level" },
++        { "2.2",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 22 }, 0, 0, VE, .unit = "level" },
++        { "3.0",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 30 }, 0, 0, VE, .unit = "level" },
++        { "3.1",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 31 }, 0, 0, VE, .unit = "level" },
++        { "3.2",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 32 }, 0, 0, VE, .unit = "level" },
++        { "4.0",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 40 }, 0, 0, VE, .unit = "level" },
++        { "4.1",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 41 }, 0, 0, VE, .unit = "level" },
++        { "4.2",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 42 }, 0, 0, VE, .unit = "level" },
++        { "5.0",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 50 }, 0, 0, VE, .unit = "level" },
++        { "5.1",  "", 0, AV_OPT_TYPE_CONST, { .i64 = 51 }, 0, 0, VE, .unit = "level" },
++    { "rc", "Override the preset rate-control", OFFSET(rc), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, INT_MAX, VE, .unit = "rc" },
++        { "cbr", "Constant bitrate mode", 0, AV_OPT_TYPE_CONST, { .i64 = 0 }, 0, 0, VE, .unit = "rc" },
++        { "vbr", "Variable bitrate mode", 0, AV_OPT_TYPE_CONST, { .i64 = 1 }, 0, 0, VE, .unit = "rc" },
++    { "preset", "Set the encoding preset", OFFSET(preset), AV_OPT_TYPE_INT, { .i64 = 3 }, 1, 4, VE, .unit = "preset" },
++        { "default",   "", 0, AV_OPT_TYPE_CONST, { .i64 = 3 }, 0, 0, VE, .unit = "preset" },
++        { "slow",      "", 0, AV_OPT_TYPE_CONST, { .i64 = 4 }, 0, 0, VE, .unit = "preset" },
++        { "medium",    "", 0, AV_OPT_TYPE_CONST, { .i64 = 3 }, 0, 0, VE, .unit = "preset" },
++        { "fast",      "", 0, AV_OPT_TYPE_CONST, { .i64 = 2 }, 0, 0, VE, .unit = "preset" },
++        { "ultrafast", "", 0, AV_OPT_TYPE_CONST, { .i64 = 1 }, 0, 0, VE, .unit = "preset" },
++    { NULL }
++};
++
++static const AVClass nvmpi_enc_class = {
++    .class_name = "nvmpi_enc",
++    .item_name  = av_default_item_name,
++    .option     = nvmpi_options,
++    .version    = LIBAVUTIL_VERSION_INT,
++};
++
++static const enum AVPixelFormat nvmpi_pix_fmts[] = {
++    AV_PIX_FMT_YUV420P,
++    AV_PIX_FMT_NONE
++};
++
++#define NVMPI_ENC(NAME, LONGNAME, ID) \
++    const FFCodec ff_##NAME##_nvmpi_encoder = { \
++        .p.name         = #NAME "_nvmpi", \
++        CODEC_LONG_NAME("nvmpi " LONGNAME " encoder wrapper"), \
++        .p.type         = AVMEDIA_TYPE_VIDEO, \
++        .p.id           = ID, \
++        .p.capabilities = AV_CODEC_CAP_HARDWARE | AV_CODEC_CAP_DELAY, \
++        .priv_data_size = sizeof(nvmpiEncodeContext), \
++        CODEC_PIXFMTS_ARRAY(nvmpi_pix_fmts), \
++        .init           = nvmpi_encode_init, \
++        FF_CODEC_RECEIVE_PACKET_CB(nvmpi_receive), \
++        .close          = nvmpi_encode_close, \
++        .p.priv_class   = &nvmpi_enc_class, \
++        .defaults       = nvmpi_defaults, \
++        .caps_internal  = FF_CODEC_CAP_INIT_CLEANUP, \
++        .p.wrapper_name = "nvmpi", \
++    };
++
++#if CONFIG_H264_NVMPI_ENCODER
++NVMPI_ENC(h264, "H.264", AV_CODEC_ID_H264)
++#endif
++
++#if CONFIG_HEVC_NVMPI_ENCODER
++NVMPI_ENC(hevc, "HEVC", AV_CODEC_ID_HEVC)
++#endif

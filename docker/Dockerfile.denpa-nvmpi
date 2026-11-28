@@ -1,0 +1,37 @@
+# Jetson Nano 用 denpa 検証イメージ。
+# 土台は本番の ghcr.io/danything/denpa:2.61.0 で、次だけを差し替える:
+# - ffmpeg / ffprobe / libav* を nvmpi 入りの自前ビルド (denpa-ffmpeg-nvmpi の /out) に
+# - アプリ一式 (/app/build・drizzle・server.js など) を、nvmpi 対応の hwenc を束ねた
+#   ソース (denpa-app-nvmpi) のものに。ソースの clone が main の 0a5dbcf で
+#   2.61.0 より先に進んでいるため、drizzle まで一式で揃える (上の Dockerfile.app-nvmpi の説明)
+# - Tegra の実行時ライブラリ一式を、ホストと同じ絶対パスに置く
+#   (libv4l プラグインや GLVND のベンダ JSON が相対 symlink と固定パスで辿るため。
+#    中身は ldd で辿れた分だけに絞った tegra-runtime/ をビルド時に用意する)
+# デバイス (/dev/nvmap など) は compose の devices: で渡す。ここには入れない。
+FROM ghcr.io/danything/denpa:2.61.0
+COPY --from=denpa-ffmpeg-nvmpi /out/bin/ffmpeg /usr/local/bin/ffmpeg
+COPY --from=denpa-ffmpeg-nvmpi /out/bin/ffprobe /usr/local/bin/ffprobe
+# ffmpeg の前に挟むラッパー (ffmpeg-tee.c を Nano の gcc でビルドしたもの。
+# ビルド文脈の ffmpeg-tee を置く)。NVIDIA ライブラリがエンコーダを開くときに
+# stdout へ印字する文字列を取り除くために必要 (02-gpu-enable.md の「ラッパー」の節)。
+# denpa からは compose.override.yml の environment FFMPEG で指定して使う
+COPY ffmpeg-tee /usr/local/bin/ffmpeg-tee
+COPY --from=denpa-ffmpeg-nvmpi /out/lib/ /usr/local/lib/
+COPY --from=denpa-app-nvmpi /app/build /app/build
+COPY --from=denpa-app-nvmpi /app/package.json /app/package.json
+COPY --from=denpa-app-nvmpi /app/drizzle /app/drizzle
+COPY --from=denpa-app-nvmpi /app/server.js /app/server.js
+COPY --from=denpa-app-nvmpi /app/src/lib/server/address.ts /app/src/lib/server/address.ts
+COPY --from=denpa-app-nvmpi /app/src/lib/server/compress.ts /app/src/lib/server/compress.ts
+COPY --from=denpa-app-nvmpi /app/src/lib/server/fresh-worker.ts /app/src/lib/server/fresh-worker.ts
+COPY --from=denpa-app-nvmpi /app/src/lib/server/hold-signals.ts /app/src/lib/server/hold-signals.ts
+COPY tegra-runtime/usr/lib/aarch64-linux-gnu/tegra/ /usr/lib/aarch64-linux-gnu/tegra/
+COPY tegra-runtime/usr/lib/aarch64-linux-gnu/tegra-egl/ /usr/lib/aarch64-linux-gnu/tegra-egl/
+COPY tegra-runtime/usr/lib/aarch64-linux-gnu/libv4l/ /usr/lib/aarch64-linux-gnu/libv4l/
+COPY tegra-runtime/usr/share/glvnd/egl_vendor.d/10_nvidia.json /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+# GLVND の libEGL / libGLdispatch (Debian trixie のもの。SONAME の名前で実体を置く)
+COPY tegra-runtime/glvnd/ /usr/local/lib/
+# distroless には ldconfig が無いので、Tegra ライブラリの場所は環境変数で渡す。
+# /usr/local/lib は ffmpeg の rpath にもあるが、libnvbuf_utils など dlopen 側の
+# 解決にも効くよう LD_LIBRARY_PATH にも入れる
+ENV LD_LIBRARY_PATH=/usr/local/lib:/usr/lib/aarch64-linux-gnu/tegra:/usr/lib/aarch64-linux-gnu/tegra-egl

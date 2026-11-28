@@ -1,0 +1,47 @@
+# 手元で足したい・変えたいものはここに書く。compose.yml は install.sh が更新のたびに
+# 上書きするが、このファイルには触らない (Compose が compose.yml に重ねて読む)。
+# たとえば denpa の environment に TRUSTED_NETWORKS に自宅IPアドレス帯を足すなど
+services:
+  denpa:
+    # Jetson Nano の GPU (nvmpi) でエンコードする自前イメージ (2026-11-27 切り替え)。
+    # 中身は本番 2.61.0 を土台に、ffmpeg 一式とアプリ一式を差し替えたもの
+    # (アプリのソースは main の 0a5dbcf。drizzle の 0049 まで含む)。
+    # denpa の更新 (install.sh) ではこのファイルは上書きされないので、更新しても
+    # イメージはこのタグのままになる。版を上げるときは自前イメージを作り直して
+    # このタグも上げること。戻すときはこの image: 行と devices: と volumes: を消して
+    # docker compose up -d denpa を実行する。
+    image: denpa-nvmpi:2.61.0
+    # Tegra のデバイス。hwenc の nvmpi 検出は /dev/nvmap の有無で判断する
+    devices:
+      - /dev/nvmap:/dev/nvmap
+      - /dev/nvhost-ctrl:/dev/nvhost-ctrl
+      - /dev/nvhost-msenc:/dev/nvhost-msenc
+      - /dev/nvhost-vic:/dev/nvhost-vic
+      - /dev/nvhost-ctrl-gpu:/dev/nvhost-ctrl-gpu
+      - /dev/nvhost-gpu:/dev/nvhost-gpu
+      - /dev/nvhost-ctxsw-gpu:/dev/nvhost-ctxsw-gpu
+      - /dev/nvhost-prof-gpu:/dev/nvhost-prof-gpu
+      - /dev/nvhost-sched-gpu:/dev/nvhost-sched-gpu
+      - /dev/nvhost-tsg-gpu:/dev/nvhost-tsg-gpu
+    # NVENC ファームウェアのマウント（必須。2026-11-27 に本番へ追加したものと同内容）。
+    # エンコーダのファームウェア tegra21x/nvhost_nvenc050.fw は、起動ごとに最初の
+    # 電源投入のときに一度だけ、電源を入れたプロセスから見えるファイルシステムで
+    # 読み込まれる。denpa のイメージにはこのファイルが無いため、マウント無しでは
+    # denpa の起動時チェックが最初の電源投入になると読み込みに失敗し（error -2）、
+    # その起動の間ずっとエンコーダが使えない。戻すときはこの volumes: も一緒に消すこと。
+    # ※ Nano 側の ~/denpa/compose.override.yml との文字どおりの一致は、Nano が
+    # 復旧してから確認すること（2026-11-27 17:03 JST 時点で Nano は停止中）。
+    volumes:
+      - /lib/firmware/tegra21x:/lib/firmware/tegra21x:ro
+    # ffmpeg の前にラッパー (ffmpeg-tee) を挟む。NVIDIA ライブラリがエンコーダを
+    # 開くときに stdout へ印字する "Opening in BLOCKING MODE" などが、ライブの
+    # fMP4 (pipe:1) の先頭に混ざって配布が止まるのを防ぐ (2026-11-28 特定)。
+    # ラッパーはライブ出力のときだけ最初の ftyp の箱より前を捨て、それ以外は素通し。
+    # 戻すときはこの environment: も一緒に消すこと
+    environment:
+      FFMPEG: /usr/local/bin/ffmpeg-tee
+  tuner-agent:
+    # v2.63.0 のエージェントは asicen の起動に --instance が必須になり PX-W3U2 を
+    # 開けない (2026-11-28 実測)。上流の修正が出るまで 2.61.0 に固定する
+    # (サーバ 2.63.0 との組み合わせは動作確認済み)。詳細は 03-update.md
+    image: ghcr.io/danything/denpa-agent:2.61.0

@@ -1,0 +1,184 @@
+# 2. GPU（nvmpi）でエンコードできるようにする
+
+denpa の標準イメージには Jetson の GPU エンコーダ（NVENC 相当のブロックを FFmpeg から
+使う仕組み）が入っていません。この手順では、denpa の ffmpeg とアプリに nvmpi を足した
+自前イメージ `denpa-nvmpi:<版>` を作り、本番をそれに切り替えます。
+
+作るものは3つのイメージです。
+
+- `denpa-ffmpeg-nvmpi:<版>` — denpa の ffmpeg 段に nvmpi を足したもの
+- `denpa-app-nvmpi:<版>` — denpa のアプリに nvmpi の検出・選択を足したもの
+- `denpa-nvmpi:<版>` — 公式イメージを土台に、上の2つと Tegra ライブラリを差し込んだもの
+
+所要時間は約1時間で、大半は ffmpeg のビルド待ちです。本番には最後の切り替えまで触りません。
+
+## 初回だけ: 素材を用意する
+
+版が変わっても作り直さない素材です。`~/denpa-nvmpi/` の下に置きます。
+
+### Jetson Nano作業: libnvmpi をホストで作り、nvmpi-prebuilt にまとめる
+
+libnvmpi（FFmpeg から Jetson のエンコーダを使うための橋渡しライブラリ）は、
+jocover/jetson-ffmpeg の手順でホスト（L4T）上でビルドします。できたものは
+`~/jetson-ffmpeg/install/` に入ります（2026-11-26 に実績のあるビルド）。
+
+**コンテナの中で作らないこと。** コンテナの新しいコンパイラ（g++14）で作った libnvmpi は、
+エンコード自体は完走するのに終了処理で落ちることが分かっています（原因は未解明）。
+ホストで作ったものはこの問題が無く、実績があるので、そちらを使います。
+
+`~/denpa-nvmpi/full/nvmpi-prebuilt/` に、次の形でまとめます。
+
+- `include/nvmpi.h` — `~/jetson-ffmpeg/install/include/` からコピー
+- `lib/libnvmpi.so.1.0.0` — `~/jetson-ffmpeg/install/lib/` からコピーし、
+  `libnvmpi.so.1` と `libnvmpi.so` の symlink を同じ実体に向ける
+- `lib/pkgconfig/nvmpi.pc` — `prefix=/opt/nvmpi` と書いたもの（ffmpeg の configure が
+  pkg-config で探すため）
+
+### Jetson Nano作業: リンク時用の Tegra ライブラリ（tegra-link）を用意する
+
+ffmpeg のリンク時にだけ要るコピーです。出来上がりのライブラリには焼き込まれません。
+
+- ホストの `/usr/lib/aarch64-linux-gnu/tegra` を `~/denpa-nvmpi/tegra` にコピーする。
+  このコピーの中で、`libv4l2.so`・`libv4l2.so.0`・`libv4l2.so.0.0.999999` の symlink は
+  同じフォルダの `libnvv4l2.so` を直接指すように直す（元の相対 symlink は、親フォルダが
+  `/usr/lib/aarch64-linux-gnu` である前提で作られているため）
+- ホストの `/usr/lib/aarch64-linux-gnu/tegra-egl` を `~/denpa-nvmpi/tegra-egl` にコピーする
+- Debian trixie の `libegl1` と `libglvnd0` の .deb を取得し、`dpkg-deb -x` で
+  `~/denpa-nvmpi/egl` に展開する（インストールはしない）。ホストの libEGL は L4T 側の
+  事情でリンクに使えないため、こちらを使う
+- 上の3つを `~/denpa-nvmpi/full/tegra-link/` の下に `tegra`・`tegra-egl`・`egl` の
+  フォルダ名でコピーする
+
+### Jetson Nano作業: 実行時用の Tegra ライブラリ（tegra-runtime）を用意する
+
+派生イメージに、ホストと同じ絶対パスで同梱する一式です。
+`~/denpa-nvmpi/app-image/tegra-runtime/` の下に組みます。
+
+- `usr/lib/aarch64-linux-gnu/tegra` — `~/denpa-nvmpi/tegra` をコピー
+- `usr/lib/aarch64-linux-gnu/tegra-egl` — `~/denpa-nvmpi/tegra-egl` をコピー
+- `usr/lib/aarch64-linux-gnu/libv4l` — ホストの `/usr/lib/aarch64-linux-gnu/libv4l` をコピー。
+  ただし `plugins/nv/libv4l2_nvargus.so` の symlink は外す（カメラ用のプラグインで、
+  libX11 を要求し、エンコードには無関係なため。残すとログにエラーが出る）
+- `usr/share/glvnd/egl_vendor.d/10_nvidia.json` — ホストの同ファイルをコピー
+- `glvnd/libEGL.so.1` と `glvnd/libGLdispatch.so.0` — `~/denpa-nvmpi/egl` の展開物から、
+  SONAME の名前で実体をコピー（派生イメージでは `/usr/local/lib` に入る）
+
+### Jetson Nano作業: キットを置く
+
+このキット一式を `~/denpa-nvmpi/kit/` にコピーします。スクリプトはこの前提で書いてあります。
+
+## イメージを作る
+
+### Jetson Nano作業: ビルドスクリプトを実行する
+
+```bash
+~/denpa-nvmpi/kit/scripts/build-images.sh 2.61.0
+```
+
+引数は denpa の版です（git のタグは `v2.61.0` の形なので、v は付けません）。
+スクリプトがすること: ソースをタグで取得 → アプリ側パッチを当てる → ffmpeg イメージ
+（約45分）→ アプリイメージ → 派生イメージ。本番には触りません。
+
+## 確かめる
+
+### Jetson Nano作業: ffmpeg イメージを確かめる
+
+**docker build の中では確かめられません。** Tegra のライブラリは読み込み時に
+ハードウェアを触りに行くため、デバイスの無いビルド環境では ffmpeg がエンコーダ一覧を
+出せません（2026-11-27 に実測。ビルド自体の成否とは無関係です）。
+デバイスを渡したコンテナで確かめます。
+
+```bash
+docker run --rm --device /dev/nvmap --device /dev/nvhost-msenc \
+  -v ~/denpa-nvmpi/kit/scripts/verify-ffmpeg-image.sh:/verify.sh:ro \
+  denpa-ffmpeg-nvmpi:2.61.0 bash /verify.sh
+```
+
+`h264_nvmpi` と `hevc_nvmpi` が表示され、ldd の不足が無ければ問題ありません。
+
+### Jetson Nano作業: 検証用スタックで denpa ごと確かめる
+
+`docker/compose.verify.yml` を `~/denpa-nvmpi/stack/compose.yml` に置き、image のタグを
+作った版に合わせて起動します（本番とは別プロジェクト・ポート3001・別ボリュームです）。
+
+```bash
+cd ~/denpa-nvmpi/stack
+docker compose up -d
+docker logs denpa-nvmpi-denpa-1 | grep hwenc
+```
+
+「[hwenc] デバイスが 1 個見つかり、1 個で GPU エンコードできます」と出て、
+`http://<LAN の IP>:3001/settings/recording` に「nvmap (Jetson): Jetson (nvmpi): H.265 / H.264」
+と表示されれば、denpa が GPU を認識しています。
+
+## 本番に切り替える
+
+### Jetson Nano作業: バックアップを取る
+
+本番のボリューム3つ（denpa_denpa-data、denpa_denpa-recorded、denpa_denpa-library）と
+現在の `~/denpa/compose.override.yml` を `~/denpa-nvmpi/backup/` にコピーします。
+
+### Jetson Nano作業: override を置いて denpa だけを作り直す
+
+`docker/compose.override.prod.yml` を `~/denpa/compose.override.yml` にコピーし、
+image のタグを作った版に合わせます。このファイルには、デバイスの受け渡し
+（`devices:`）に加えて、NVENC ファームウェアのマウント（`volumes:`）が入っています。
+これは必須です。エンコーダのファームウェア `tegra21x/nvhost_nvenc050.fw` は、起動ごとに
+最初の電源投入のときに一度だけ、電源を入れたプロセスから見えるファイルシステムで
+読み込まれます。denpa のイメージにはこのファイルが入っていないため、マウントが無いと
+denpa の起動時チェックがその起動で最初の電源投入になったときに読み込みに失敗し
+（error -2）、その起動の間ずっとエンコーダが使えません（2026-11-27 に本番で実測し、
+マウント追加後の冷間起動で denpa の自動起動チェックが自力で通ることを確認済み。
+なお、以前の「ヘッドレス起動で /dev/nvdc が出来ないのが引き金」という説明は誤りで、
+nvdc の行はこの ffmpeg が毎回出す表示でした）。
+
+```bash
+cd ~/denpa
+docker compose config | grep -A12 "denpa:"   # image と devices が入っているか見る
+docker compose up -d denpa                  # denpa だけ再作成。エージェントには触らない
+docker logs denpa-denpa-1 | grep hwenc
+curl -s -o /dev/null -w "%{http_code}\n" http://<LAN の IP>:3000/api/health
+```
+
+health が 200 で、hwenc のログが出ていれば切り替え完了です。
+
+### 戻し方
+
+`~/denpa/compose.override.yml` の `image:` と `devices:` と `volumes:`（NVENC
+ファームウェアのマウント）を消して `docker compose up -d denpa` を実行すると、
+公式イメージに戻ります。
+
+## ラッパー (ffmpeg-tee) — ライブ配布に必須 (2026-11-28 追加)
+
+GPU ライブだけが映らない問題の原因は、NVIDIA のライブラリがエンコーダを開く
+ときに標準出力へ印字する文字列でした ("Opening in BLOCKING MODE" と数値が
+2 組、計 132 バイト)。ライブでは ffmpeg の標準出力そのものが fMP4 のパイプ
+(pipe:1) なので、印字が先頭に混ざり、denpa の分割処理が最初の箱を読めずに
+止まります。録画 (ファイル出力) やソフトウェアのライブには影響しません。
+
+対策として、ffmpeg の前に小さなラッパーを挟みます (`docker/ffmpeg-tee.c`)。
+
+- 役割は 2 つ: (1) 入出力と fd 3 (字幕) をそのまま素通しする、(2) 引数に
+  `pipe:1` を含む呼び出し (ライブのエンコード) のときだけ、標準出力の
+  最初の `ftyp` の箱より前を捨てる。見つからなければそのまま流します
+- つなぎ方: 派生イメージに `/usr/local/bin/ffmpeg-tee` として入れ、
+  `compose.override.yml` の `environment: FFMPEG: /usr/local/bin/ffmpeg-tee`
+  で denpa に使わせます (このキットの Dockerfile と override には反映済み)
+- ビルド: Nano のホストで `gcc -O2 -o ffmpeg-tee ffmpeg-tee.c` とし、できた
+  バイナリを派生イメージのビルド文脈 (app-image) に `ffmpeg-tee` の名前で置く
+- 注意: 実時間のパイプに挟むので、流量は必ず単体で測ること。初版は poll の
+  待ち方が悪く約 440KB/s しか出ず、ライブが 0.33 倍速まで落ちました
+  (修正版は約 145MB/s)。測定は `cat 大きなTS | ./ffmpeg-tee dummy pipe:1 > /dev/null`
+  の所要時間でよい
+- ついでに、引数に `pipe:1` があるときは標準出力を
+  `/tmp/live-capture-<pid>.bin` に複写します (上限 8MiB)。診断用です
+
+## 既知の制限: 幅 714〜720 の映像は nvmpi でエンコードできない
+
+幅が 714〜720 のフレームを nvmpi に渡すとエンコーダが異常終了します
+（2026-11-28 実測。H.264・H.265 共通）。地上波に多い 1440×1080 の局を
+540p に縮めると幅がちょうど 720 になるため、アプリ側パッチの段の変換では
+幅が 700〜730 に入る場合に 736 へ寄せて回避しています。元の幅自体が 720 の
+SD 局をそのままの大きさでエンコードする場合は回避の対象外で、ライブでは
+ソフトウェアエンコードに自動で切り替わります（録画の変換では失敗する
+ことがあります）。
