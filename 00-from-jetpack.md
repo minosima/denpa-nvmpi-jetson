@@ -13,88 +13,35 @@ JetPack 4.6.1（L4T 32.7.1）の SD イメージで起動した直後の状態�
 
 - Jetson Nano 4GB Developer Kit、JetPack 4.6.1 の SD イメージから作成
   （4.6.6 が最終版ですが SD イメージは 4.6.1 が最後です）
-- 起動形態はハイブリッド起動: microSD を挿したまま使い、カーネルは microSD の
-  `/boot` から読み込み、ルートファイルシステムは USB ドライブの `/dev/sda1`。
-  microSD 側の `extlinux.conf` の `root=` は `/dev/sda1` を指している。
-  SD だけで起動する構成では「カーネルの版の不整合を直す」は不要なはずですが、
-  未検証です（apt の更新でカーネルが上がる点は同じなので、版の確認だけは
-  どちらの構成でも行ってください）
+- 起動メディアは問いません（microSD だけの構成でも、ルートを別ディスクに
+  置く構成でも、この手順の流れは同じです）。ただし、カーネルを microSD から
+  読み、ルートだけ別ディスクにある構成では、OS のアップデート後に
+  カーネルの版の不整合が起きることがあります。その直し方は手順の流れには
+  含めず、後ろの「カーネルの版の不整合を直す」に分けてあります
 - 電源モードは 5W に設定済み
 
 ## 手順
 
 ### Jetson Nano作業: OS をアップデートする
 
-この時点ではまだ再起動しません。カーネルの版合わせが終わってから再起動します。
-
 ```bash
 sudo apt update
 sudo apt upgrade
 ```
 
-### Jetson Nano作業: カーネルの版の不整合を直す
-
-アップデートはルート側（USB ドライブ）の `/boot` と `/lib/modules` を新しい
-カーネル 4.9.337 に書き換えますが、実際に読み込まれるカーネルは microSD 側の
-`/boot` のもので、古い 4.9.253 のまま残ります。動いているカーネルと
-`/lib/modules` の版が食い違うとモジュールが読み込めず、Docker の仮想
-ネットワーク（veth）が作れません。microSD 側の `/boot` にも新しいカーネルの
-ファイルを入れます。
-
-まず、版が食い違っていることを確認します（見るだけ）。
+アップデート後に再起動し、動いているカーネルと `/lib/modules` の版が
+揃っていることを確認します。
 
 ```bash
+sudo reboot
 uname -r
 ls /lib/modules
 ```
 
-`uname -r` が `4.9.253-tegra` で、`/lib/modules` に `4.9.337-tegra` しか
-無ければ不整合の状態です。コピー先が本当に microSD 側かを確認します。
-デバイスはノード名 `/dev/mmcblk0p1` で指定します（PARTUUID は USB ドライブ側と
-重複しているため、`by-partuuid` では指定しません）。
-
-```bash
-sudo mkdir -p /mnt/sdcard
-sudo mount /dev/mmcblk0p1 /mnt/sdcard
-grep "root=" /mnt/sdcard/boot/extlinux/extlinux.conf
-```
-
-`root=/dev/sda1` なら microSD 側です。コピー元が新しいカーネルかも確認します。
-
-```bash
-sudo strings /boot/Image | grep -m1 "Linux version"
-```
-
-microSD 側の今のカーネルファイルを、版の分かる名前で退避します。
-
-```bash
-sudo cp /mnt/sdcard/boot/Image /mnt/sdcard/boot/Image.4.9.253
-sudo cp /mnt/sdcard/boot/initrd /mnt/sdcard/boot/initrd.4.9.253
-```
-
-実行中ルートの `/boot` から microSD の `/boot` へコピーします。コピーするのは
-`Image`、`initrd`、`/boot` 直下の `.dtb` / `.dtbo` と `dtb` フォルダの中身です。
-**`extlinux.conf` はコピーしません。**
-
-```bash
-sudo cp /boot/Image /mnt/sdcard/boot/Image
-sudo cp /boot/initrd /mnt/sdcard/boot/initrd
-sudo cp /boot/*.dtb /boot/*.dtbo /mnt/sdcard/boot/
-sudo cp -a /boot/dtb/. /mnt/sdcard/boot/dtb/
-sync
-ls -la /mnt/sdcard/boot
-```
-
-`Image` の大きさがコピー元と一致していることを確認してから、
-マウントを外して再起動し、起動後に版を確認します。
-
-```bash
-sudo umount /mnt/sdcard
-sudo reboot
-uname -r
-```
-
-`4.9.337-tegra` と出れば揃いました。
+`uname -r` の版が `/lib/modules` にあれば揃っています。食い違っている
+場合は、先に後ろの「カーネルの版の不整合を直す」を行ってください
+（カーネルを microSD から読み、ルートだけ別ディスクにある構成で
+起きる症状です。通常の構成では再起動で揃います）。
 
 ### Jetson Nano作業: Docker Engine を確認する
 
@@ -140,6 +87,76 @@ echo veth | sudo tee /etc/modules-load.d/veth.conf
 ```
 
 ここまでで土台は完了です。続けて `01-install.md` へ進みます。
+
+## カーネルの版の不整合を直す
+
+この節は、カーネルを microSD から読み、ルートだけ別ディスクにある構成で、
+OS のアップデート後にカーネルの版が食い違ったときだけ必要です。通常の
+構成（起動とルートが同じディスク）では、アップデート後の再起動で版は
+揃うので、この節は要りません。
+
+アップデートはルート側（別ディスク）の `/boot` と `/lib/modules` を新しい
+カーネル 4.9.337 に書き換えますが、実際に読み込まれるカーネルは microSD 側の
+`/boot` のもので、古い 4.9.253 のまま残ります。動いているカーネルと
+`/lib/modules` の版が食い違うとモジュールが読み込めず、Docker の仮想
+ネットワーク（veth）が作れません。microSD 側の `/boot` にも新しいカーネルの
+ファイルを入れます。
+
+まず、版が食い違っていることを確認します（見るだけ）。
+
+```bash
+uname -r
+ls /lib/modules
+```
+
+`uname -r` が `4.9.253-tegra` で、`/lib/modules` に `4.9.337-tegra` しか
+無ければ不整合の状態です。コピー先が本当に microSD 側かを確認します。
+デバイスはノード名 `/dev/mmcblk0p1` で指定します（PARTUUID は別ディスク側と
+重複しているため、`by-partuuid` では指定しません）。
+
+```bash
+sudo mkdir -p /mnt/sdcard
+sudo mount /dev/mmcblk0p1 /mnt/sdcard
+grep "root=" /mnt/sdcard/boot/extlinux/extlinux.conf
+```
+
+`root=` が別ディスク（例: `/dev/sda1`）を指していれば microSD 側です。
+コピー元が新しいカーネルかも確認します。
+
+```bash
+sudo strings /boot/Image | grep -m1 "Linux version"
+```
+
+microSD 側の今のカーネルファイルを、版の分かる名前で退避します。
+
+```bash
+sudo cp /mnt/sdcard/boot/Image /mnt/sdcard/boot/Image.4.9.253
+sudo cp /mnt/sdcard/boot/initrd /mnt/sdcard/boot/initrd.4.9.253
+```
+
+実行中ルートの `/boot` から microSD の `/boot` へコピーします。コピーするのは
+`Image`、`initrd`、`/boot` 直下の `.dtb` / `.dtbo` と `dtb` フォルダの中身です。
+**`extlinux.conf` はコピーしません。**
+
+```bash
+sudo cp /boot/Image /mnt/sdcard/boot/Image
+sudo cp /boot/initrd /mnt/sdcard/boot/initrd
+sudo cp /boot/*.dtb /boot/*.dtbo /mnt/sdcard/boot/
+sudo cp -a /boot/dtb/. /mnt/sdcard/boot/dtb/
+sync
+ls -la /mnt/sdcard/boot
+```
+
+`Image` の大きさがコピー元と一致していることを確認してから、
+マウントを外して再起動し、起動後に版を確認します。
+
+```bash
+sudo umount /mnt/sdcard
+sudo reboot
+uname -r
+```
+
+`4.9.337-tegra` と出れば揃いました。
 
 ## エラーが出たときの切り分け
 

@@ -7,8 +7,8 @@ denpa の install.sh がそのままでは通りません。止まる場所は3�
 ## 前提（対象機の状態）
 
 - Jetson Nano 4GB Developer Kit、JetPack 4.6.1（L4T 32.7.1）の SD イメージから作成
-- 起動形態はハイブリッド起動: microSD を挿したまま使い、カーネルは microSD の `/boot` から
-  読み込み、ルートファイルシステムは USB ドライブの `/dev/sda1`
+- 起動メディアは問いません（microSD だけの構成でも、ルートを別ディスクに
+  置く構成でも同じです）
 - この手順の最後の状態: カーネル 4.9.337-tegra、Docker Engine 20.10.21、Compose v2.24.7、
   denpa のコンテナが起動するところまで
 
@@ -21,9 +21,10 @@ denpa の install.sh がそのままでは通りません。止まる場所は3�
 ### Jetson Nano作業: 土台を整える（詳細は jetson-nano-docker-setup.md）
 
 1. OS をアップデートする（`sudo apt update && sudo apt upgrade`）。この時点では再起動しない
-2. カーネルの版の不整合を直す。アップデートでルート側のカーネルが 4.9.337 になっても、
-   実際に読み込まれる microSD 側のカーネルは 4.9.253 のまま残る。microSD の `/boot` へ
-   `Image`・`initrd`・`.dtb` 一式をコピーする（`extlinux.conf` はコピーしない）
+2. アップデート後に再起動し、動いているカーネルと `/lib/modules` の版が
+   揃っていることを確認する。カーネルを microSD から読み、ルートだけ
+   別ディスクにある構成では不整合が起きることがあり、その場合は 00 の
+   「カーネルの版の不整合を直す」を行う
 3. Docker Engine が入っていることを確認する（この実機では 20.10.21 が最初から入っていた）
 4. Compose v2 を入れる。公式の単体バイナリ v2.24.7 を、ユーザー用のプラグインとして
    `~/.docker/cli-plugins/docker-compose` に置く（システムへのインストールはしない）
@@ -60,7 +61,7 @@ denpa と tuner-agent が `Up` になれば起動しています。画面は
   → グループ登録が今のシェルに効いていない。`newgrp docker` を行う（土台の手順5）
 - コンテナの起動で `failed to add the host (veth...) <=> sandbox (veth...) pair interfaces: operation not supported`
   → veth が読み込まれていない。`lsmod | grep veth` で確認する。`sudo modprobe veth` で
-  読めない場合はカーネルの版の不整合が残っている（土台の手順2に戻る）
+  読めない場合はカーネルの版の不整合が残っている（00 の「カーネルの版の不整合を直す」を参照）
 
 ## 次
 
