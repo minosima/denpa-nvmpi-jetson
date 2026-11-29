@@ -112,6 +112,8 @@ docker compose ps
   （`tegra`・`tegra-egl`・`egl` の3フォルダ。libv4l2 の symlink の直しあり）
 - 実行時用に `~/denpa-nvmpi/app-image/tegra-runtime/` を組む
   （libv4l の nvargus の symlink を外すなど）
+- CUDA 用に `~/denpa-nvmpi/full/cuda-toolkit/` と `~/denpa-nvmpi/full/gcc7/` を組む
+  （nvcc がコンテナの新しいコンパイラを使えないための同梱。2026-11-29 追加）
 - キット一式を `~/denpa-nvmpi/kit/` に置く
 
 参照: `02-gpu-enable.md` の「初回だけ: 素材を用意する」の各節

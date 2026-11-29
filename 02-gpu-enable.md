@@ -63,6 +63,47 @@ ffmpeg のリンク時にだけ要るコピーです。出来上がりのライ�
 - `glvnd/libEGL.so.1` と `glvnd/libGLdispatch.so.0` — `~/denpa-nvmpi/egl` の展開物から、
   SONAME の名前で実体をコピー（派生イメージでは `/usr/local/lib` に入る）
 
+### Jetson Nano作業: CUDA ツールキットと gcc 7.5 (cuda-toolkit / gcc7) を用意する
+
+CUDA (yadif_cuda) を ffmpeg に組み込むための素材です。CUDA 10.2 の nvcc は
+ビルダコンテナ (Debian trixie) の g++14 では動かないため (理由は後の
+「CUDA でインタレ解除」の節)、ホストの CUDA ツールキットの必要分と、
+ホスト (bionic) の gcc 7.5 一式を `~/denpa-nvmpi/full/` にまとめ、
+ビルダに同梱します (libnvmpi をホストで組んで同梱するのと同じ考え方です)。
+
+```bash
+FULL=~/denpa-nvmpi/full
+mkdir -p $FULL/cuda-toolkit/targets/aarch64-linux/lib/stubs $FULL/gcc7
+cp -a /usr/local/cuda-10.2/bin $FULL/cuda-toolkit/bin
+cp -a /usr/local/cuda-10.2/nvvm $FULL/cuda-toolkit/nvvm
+cp -a /usr/local/cuda-10.2/targets/aarch64-linux/include $FULL/cuda-toolkit/targets/aarch64-linux/include
+cp -a /usr/local/cuda-10.2/targets/aarch64-linux/lib/libcudart_static.a $FULL/cuda-toolkit/targets/aarch64-linux/lib/
+cp -a /usr/local/cuda-10.2/targets/aarch64-linux/lib/libcudart.so* $FULL/cuda-toolkit/targets/aarch64-linux/lib/
+cp -a /usr/local/cuda-10.2/targets/aarch64-linux/lib/stubs/libcuda.so $FULL/cuda-toolkit/targets/aarch64-linux/lib/stubs/
+ln -s targets/aarch64-linux/include $FULL/cuda-toolkit/include
+ln -s targets/aarch64-linux/lib $FULL/cuda-toolkit/lib64
+
+mkdir -p $FULL/gcc7/usr/bin $FULL/gcc7/usr/lib/gcc/aarch64-linux-gnu $FULL/gcc7/usr/lib/aarch64-linux-gnu $FULL/gcc7/usr/include/c++
+cp -a /usr/bin/gcc-7 /usr/bin/g++-7 /usr/bin/aarch64-linux-gnu-gcc-7 /usr/bin/aarch64-linux-gnu-g++-7 $FULL/gcc7/usr/bin/
+cp -a /usr/lib/gcc/aarch64-linux-gnu/7 $FULL/gcc7/usr/lib/gcc/aarch64-linux-gnu/
+cp -a /usr/include/c++/7 $FULL/gcc7/usr/include/c++/
+for l in libisl.so.19 libmpc.so.3 libmpfr.so.6 libgmp.so.10; do cp -a /usr/lib/aarch64-linux-gnu/$l* $FULL/gcc7/usr/lib/aarch64-linux-gnu/; done
+cp -a /usr/include $FULL/gcc7/bionic-include
+rm -rf $FULL/gcc7/bionic-include/c++
+```
+
+詰まりやすい点 (2026-11-29 に実際に踏んだもの):
+
+- `/usr/bin/gcc-7` は `aarch64-linux-gnu-gcc-7` への symlink です。実体も
+  一緒に入れないと、コンテナの中で dangling になって起動できません
+- libstdc++ のヘッダの置き先は `usr/include/c++/7` です
+  (`usr/include/7` に置くと `<new>` が見つかりません)
+- cc1plus の実行には libisl 等のライブラリが要ります。Dockerfile 側で
+  `LD_LIBRARY_PATH=/opt/gcc7/usr/lib/aarch64-linux-gnu` を設定してあります
+- `bionic-include` は、nvcc 経由で g++7 が読む C ヘッダ一式です
+  (コンテナの新しい glibc のヘッダは g++7 が解釈できません)。`c++` の
+  中身は `usr/include/c++/7` と重なるので外してあります
+
 ### Jetson Nano作業: キットを置く
 
 このキット一式を `~/denpa-nvmpi/kit/` にコピーします。スクリプトはこの前提で書いてあります。
@@ -173,6 +214,43 @@ GPU ライブだけが映らない問題の原因は、NVIDIA のライブラリ
 - ついでに、引数に `pipe:1` があるときは標準出力を
   `/tmp/live-capture-<pid>.bin` に複写します (上限 8MiB)。診断用です
 
+## CUDA でインタレ解除 (yadif_cuda) (2026-11-29 追加)
+
+nvmpi でエンコードするとき、デインターレースを CPU の bwdif から
+GPU の yadif_cuda に替えます。アプリ側パッチが、録画とライブ
+(段を下げる変換も) の両方で、方式が nvmpi のときだけフィルタを
+`hwupload_cuda,yadif_cuda,hwdownload` に差し替え、CUDA のデバイス
+初期化の引数 (`-init_hw_device cuda=gpu:0 -filter_hw_device gpu`) を
+付けます。設定 `liveDeint` が「しない」のときは従来どおり解除自体を
+しません。ffmpeg 側は Dockerfile で `--enable-cuda-nvcc` を有効化します。
+
+実測 (Jetson Nano):
+
+- フィルタ単体では、CPU の時間は bwdif の約 1/3。画質は bwdif と
+  実質同じ (出力同士を PSNR で直接比べると平均 46.4 dB)
+- 本番のライブ (1080i・H.264) では、ffmpeg プロセスの CPU が
+  約 2 コア (~190%) から 1 コアの 74% に下がった
+
+注意点:
+
+- **ffnvcodec は 11.1.5.3 に固定します。** 11.1.5.5 は CUDA 11.2 以降に
+  しかない `cuMemAllocAsync` を無条件に読みに行くため、CUDA 10.2 の
+  ドライバでは実行時に落ちます (実測)。FFmpeg 9.1 の configure が
+  受け付ける下限がちょうど 11.1.5.3 です。Dockerfile がビルド中に
+  取得して入れるので、素材の用意は要りません
+- **出来上がりの ffmpeg は再配布不可になります。** `--enable-cuda-nvcc`
+  には `--enable-nonfree` が要るためです。このキットはバイナリを
+  配布しないので問題になりません
+- **nvcc の相手は同梱した gcc 7.5 です。** CUDA 10.2 の nvcc は
+  gcc 9 以降を相手にできません (host_config.h の #error で止まり、
+  ガードを外してもフロントエンドが新しい libstdc++ / glibc の
+  ヘッダを解釈できません。いずれも実測)。ffmpeg 本体のコンパイルは
+  従来どおりコンテナの g++14 で、gcc 7.5 は nvcc の `-ccbin` にだけ
+  使います (素材の用意は「初回だけ」の節)
+- 実行時に要るのはドライバの `libcuda.so.1` だけです (cudart は
+  静的リンクされます)。これは派生イメージに元から入っていて、
+  GPU のデバイスノードも本番の compose で既に渡してあります
+
 ## 既知の制限: 幅 714〜720 の映像は nvmpi でエンコードできない
 
 幅が 714〜720 のフレームを nvmpi に渡すとエンコーダが異常終了します
@@ -196,8 +274,12 @@ GR3D_FREQ は nvmpi エンコード中も 0% のままです（エンコーダ�
 | H.264・540p | 268MHz 一定 | 50〜80% | 7〜8% | 約 4.3〜5.2W |
 | H.265・元の解像度 | 384〜716MHz（上限に届く場面あり） | 33〜98% | 10〜17% | ピーク約 6.1W |
 
-CPU の負荷は主にソフトウェアの MPEG-2 デコードと bwdif
-（デインターレース）で、送出側の解像度やコーデックを変えても下がりません。
+この表はデインターレースが CPU (bwdif) だったときの測定です。CPU の
+負荷は主にソフトウェアの MPEG-2 デコードと bwdif で、送出側の解像度や
+コーデックを変えても下がりませんでした。2026-11-29 の CUDA 統合後は
+デインターレースが GPU (yadif_cuda) に移り、同じ 1080i のライブ
+(H.264) で ffmpeg プロセスの CPU は約 2 コアから 1 コアの 74% に
+下がっています (「CUDA でインタレ解除」の節)。
 解像度を落として下がるのは、主にエンコーダ側（NVENC のクロック）です。
 GPU エンコード中かどうかは、ライブ中に `pgrep -af ffmpeg` の引数に
 `h264_nvmpi` / `hevc_nvmpi` があるかでも確認できます。エンコーダの

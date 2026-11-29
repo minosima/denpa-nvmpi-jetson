@@ -8,6 +8,8 @@
 # 前提 (初回だけ用意するもの。作り方は手順書 02-gpu-enable.md):
 #   ~/denpa-nvmpi/full/nvmpi-prebuilt/     ホスト (L4T) で作った libnvmpi と nvmpi.h
 #   ~/denpa-nvmpi/full/tegra-link/         ffmpeg のリンク時に参照する Tegra ライブラリのコピー
+#   ~/denpa-nvmpi/full/cuda-toolkit/       ホストの CUDA 10.2 ツールキットの必要分 (nvcc 用)
+#   ~/denpa-nvmpi/full/gcc7/               ホスト (bionic) の gcc 7.5 一式 (nvcc の -ccbin 用)
 #   ~/denpa-nvmpi/app-image/tegra-runtime/ 実行イメージに同梱する Tegra ライブラリ一式
 #   このキット一式が ~/denpa-nvmpi/kit/ に置いてあること
 #
@@ -30,7 +32,7 @@ SRC="$WORK/src"
 FULL="$BASE/full"
 APPIMG="$BASE/app-image"
 
-for d in "$FULL/nvmpi-prebuilt" "$FULL/tegra-link" "$APPIMG/tegra-runtime"; do
+for d in "$FULL/nvmpi-prebuilt" "$FULL/tegra-link" "$APPIMG/tegra-runtime" "$FULL/cuda-toolkit" "$FULL/gcc7"; do
   if [ ! -d "$d" ]; then
     echo "前提の素材がありません: $d" >&2
     echo "初回の用意は手順書 02-gpu-enable.md を見てください" >&2

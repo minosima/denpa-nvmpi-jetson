@@ -8,6 +8,13 @@
 #   rpath-link でだけ参照する (出来上がりの .so には焼き込まない)
 # - FFmpeg のソースは ffmpeg.org が低速なため GitHub の n9.1 タグのアーカイブを使う
 #   (最小構成のビルドで検証済みの木)
+# - CUDA (yadif_cuda でインタレ解除を GPU 化) も有効化する。CUDA 10.2 の nvcc は
+#   コンテナの g++14 のヘッダを読めないため、ホスト (L4T/bionic) の gcc 7.5 一式を
+#   gcc7/ から同梱し、nvcc の相手 (-ccbin) にだけ使う。ツールキット本体も
+#   cuda-toolkit/ から必要分だけ同梱する。ffnvcodec は 11.1.5.3 に固定する
+#   (11.1.5.5 は CUDA 11.2 以降の cuMemAllocAsync を無条件に読みに行き、
+#   CUDA 10.2 のドライバでは実行時に落ちる。実測)。--enable-cuda-nvcc は
+#   --enable-nonfree が要り、出来上がりの ffmpeg は再配布不可になる
 FROM docker.io/library/debian:trixie-slim
 SHELL ["/bin/bash", "-c"]
 ENV CURL="curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20"
@@ -20,7 +27,10 @@ COPY nvmpi-prebuilt/ /opt/nvmpi/
 COPY tegra-link/tegra/ /opt/tegra-libs/tegra/
 COPY tegra-link/tegra-egl/ /opt/tegra-libs/tegra-egl/
 COPY tegra-link/egl/ /opt/tegra-libs/egl/
-ENV PKG_CONFIG_PATH=/opt/nvmpi/lib/pkgconfig
+COPY cuda-toolkit/ /opt/cuda-10.2/
+COPY gcc7/ /opt/gcc7/
+ENV PKG_CONFIG_PATH=/opt/nvmpi/lib/pkgconfig:/opt/ffnvcodec/lib/pkgconfig
+ENV PATH=/opt/cuda-10.2/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 RUN apt-get update && \
     apt-get -y --no-install-recommends install $DEV && \
     mkdir /tmp/opus && cd /tmp/opus && \
@@ -35,7 +45,11 @@ RUN apt-get update && \
       -DCMAKE_POSITION_INDEPENDENT_CODE=ON && \
     cmake --build build -j$(nproc) && cmake --install build && \
     mkdir -p /out/doc/svt-av1 && cp LICENSE.md PATENTS.md /out/doc/svt-av1/ && \
+    mkdir /tmp/ffnvcodec && cd /tmp/ffnvcodec && \
+    $CURL https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n11.1.5.3 | tar -xz --strip-components=1 && \
+    make install PREFIX=/opt/ffnvcodec && \
     mkdir /tmp/ffmpeg_sources && cd /tmp/ffmpeg_sources && \
+    export LD_LIBRARY_PATH=/opt/gcc7/usr/lib/aarch64-linux-gnu && \
     $CURL https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/refs/tags/n${FFMPEG_VERSION} | tar -xz --strip-components=1 && \
     for p in /patches/ffmpeg-*.patch; do [ -e "$p" ] || continue; patch -p1 --fuzz=0 < "$p"; done && \
     ./configure \
@@ -52,6 +66,10 @@ RUN apt-get update && \
       --enable-libzimg \
       --enable-vaapi \
       --enable-nvmpi \
+      --enable-nonfree \
+      --enable-ffnvcodec \
+      --enable-cuda-nvcc \
+      --nvccflags="-gencode arch=compute_53,code=sm_53 -gencode arch=compute_53,code=compute_53 -ccbin /opt/gcc7/usr/bin/g++-7 --compiler-options -I/opt/gcc7/usr/include/c++/7,-I/opt/gcc7/bionic-include/aarch64-linux-gnu/c++/7,-I/opt/gcc7/bionic-include,-I/opt/gcc7/bionic-include/aarch64-linux-gnu" \
       --extra-ldflags="-Wl,-rpath-link,/opt/tegra-libs/tegra -Wl,-rpath-link,/opt/tegra-libs/tegra-egl -Wl,-rpath-link,/opt/tegra-libs/egl/usr/lib/aarch64-linux-gnu" \
       --disable-everything \
       --disable-network \
@@ -62,7 +80,7 @@ RUN apt-get update && \
       --enable-muxer=matroska,mp4,adts,avif,rawvideo,null,image2,mpegts \
       --enable-parser=mpegvideo,h264,aac,av1,opus,png,mjpeg,webp,hevc,ac3,mpegaudio,aac_latm \
       --enable-bsf=aac_adtstoasc,extract_extradata \
-      --enable-filter=buffer,buffersink,abuffer,abuffersink,null,anull,format,aformat,scale,aresample,trim,atrim,fps,transpose,hflip,vflip,rotate,bwdif,setsar,scdet,metadata,ametadata,silencedetect,channelsplit,pan,hwupload,deinterlace_vaapi,scale_vaapi,crop,split,vstack,field,separatefields,signalstats,thumbnail,nullsrc,testsrc2,sine,telecine,tinterlace,noise,overlay,setparams,zscale,tonemap \
+      --enable-filter=buffer,buffersink,abuffer,abuffersink,null,anull,format,aformat,scale,aresample,trim,atrim,fps,transpose,hflip,vflip,rotate,bwdif,setsar,scdet,metadata,ametadata,silencedetect,channelsplit,pan,hwupload,hwupload_cuda,hwdownload,yadif_cuda,deinterlace_vaapi,scale_vaapi,crop,split,vstack,field,separatefields,signalstats,thumbnail,nullsrc,testsrc2,sine,telecine,tinterlace,noise,overlay,setparams,zscale,tonemap \
       --enable-indev=lavfi \
       --enable-protocol=file,pipe \
     && \

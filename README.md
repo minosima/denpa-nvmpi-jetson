@@ -31,8 +31,8 @@ issue や SNS 等には持ち込まず、このリポジトリの範囲でお願
 ## 材料
 
 - `patches/ffmpeg-nvmpi.patch` — FFmpeg 9.1 に nvmpi エンコーダを足すパッチ（denpa の patches/ 機構に乗せる）
-- `patches/denpa-nvmpi-app.patch` — denpa 本体へのパッチ一式（denpa v2.63.0 に対して18ファイル）。nvmpi の検出・選択、ライブのデインターレース切替（設定 `liveDeint`）、nvmpi のときの申告（codecs）、プレイヤーのコーデックを全部並べる変更と解像度の手動固定（端末ごとに覚える）を足す
-- `docker/Dockerfile.ffmpeg-nvmpi` — denpa の ffmpeg 段を Jetson 向けにしたもの
+- `patches/denpa-nvmpi-app.patch` — denpa 本体へのパッチ一式（denpa v2.63.0 に対して19ファイル）。nvmpi の検出・選択、nvmpi のときの CUDA デインターレース（yadif_cuda。02 の「CUDA でインタレ解除」）、ライブのデインターレース切替（設定 `liveDeint`）、nvmpi のときの申告（codecs）、プレイヤーのコーデックを全部並べる変更と解像度の手動固定（端末ごとに覚える）を足す
+- `docker/Dockerfile.ffmpeg-nvmpi` — denpa の ffmpeg 段を Jetson 向けにしたもの（nvmpi に加えて CUDA (yadif_cuda) も有効化。ffnvcodec は 11.1.5.3 固定で、生成物は再配布不可）
 - `docker/Dockerfile.app-nvmpi` — denpa のアプリを組むもの（上流の deps・build 段の写し＋ app-files 一式の出力）
 - `docker/Dockerfile.denpa-nvmpi` — 公式イメージを土台に ffmpeg とアプリを差し替える派生イメージ
 - `docker/ffmpeg-tee.c` — ffmpeg の前に挟むラッパー。NVIDIA ライブラリが stdout へ印字する文字列を、ライブの fMP4 から取り除く（02 の「ラッパー」の節）
@@ -61,14 +61,15 @@ Jetson Nano の `~/denpa-nvmpi/kit/` にこのフォルダごと置きます。�
 では NVENC は 268MHz で回り、H.265・元の解像度では 384〜716MHz
 （上限 716.8MHz に届く場面あり）まで上がります。CPU の負荷は送出の
 解像度やコーデックでは下がらず、主にデコードとデインターレースが
-占めます。
+占めます（デインターレースは 2026-11-29 から GPU の yadif_cuda が担当）。
 
-## 現在の状態（2026-11-28）
+## 現在の状態（2026-11-29）
 
-- 本番の denpa は `denpa-nvmpi:2.63.0` で稼働中（2026-11-28 に v2.61.0 から版上げ）。
+- 本番の denpa は `denpa-nvmpi:2.63.0` で稼働中（2026-11-28 に v2.61.0 から版上げ、2026-11-29 に CUDA デインターレース統合ビルドへ切り替え）。
   アプリは v2.63.0 のタグに本番差分（上のアプリパッチ）を当てたもの
 - 確認済み: GPU での録画エンコード（H.264 / H.265）、GPU ライブ視聴
   （H.264 / H.265、字幕表示、デインターレースの 59.94 / 29.97 / 無しの
-  いずれでも再生）
+  いずれでも再生）、CUDA デインターレース（yadif_cuda）でのライブ視聴
+  （2026-11-29。録画エンコードでの初回実行は次の録画で確認）
 - 検証用スタック（ポート3001）は停止中（ボリュームは残してある）
 - 長期間の安定性は検証中
