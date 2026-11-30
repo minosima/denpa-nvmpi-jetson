@@ -1,11 +1,18 @@
 #!/bin/bash
 # denpa を新しい版に更新する (対話式)。
 #
+# このスクリプトは、2026-11-30 に本番の更新 (v2.63.0 → v2.68.0 と
+# v2.68.0 → v2.68.2) で最後まで通った実績があります。ただし、それは
+# 今後の更新でも成功を保証するものではありません。上流 (denpa や
+# FFmpeg) の変更で、パッチが当たらなくなることなどがあり得ます。
+#
 # 使い方 (Jetson Nano のターミナルで):
 #   ~/denpa-nvmpi/kit/scripts/update-denpa.sh
 #
 # 実行すると、途中で必要事項を聞きます。どれも、表示されている候補で
 # よければ Enter だけで進みます。
+#   - 最初に注意事項 (所要時間と、録画・視聴が止まるタイミング) を
+#     表示して、進めてよいか
 #   - 更新先の版 (候補は GitHub で確認した最新の版)
 #   - このマシンの LAN の IP アドレス (確認用の URL に使います)
 #   - ボリュームのバックアップを取るか (候補は「取らない」)
@@ -72,6 +79,14 @@ docker info >/dev/null 2>&1 || die "docker に接続できません。"
 
 CUR=$(grep -oE 'denpa-nvmpi:[0-9]+\.[0-9]+\.[0-9]+' "$DENPA_DIR/compose.override.yml" 2>/dev/null | head -1 | cut -d: -f2 || true)
 echo "現在の本番: denpa-nvmpi ${CUR:-不明}"
+
+echo ""
+echo "注意事項:"
+echo "  - 全体で 20 分前後かかります"
+echo "  - 途中で本番の denpa が 2 回再起動します。その間 (各回、数分程度) は"
+echo "    録画・視聴ができません"
+echo "  - 予約録画がこの時間帯と重なる場合は、重ならない時間に実行してください"
+confirm "このまま更新を進めますか" || { echo "中止しました。何も変更していません。"; exit 0; }
 
 LATEST=$(git ls-remote --tags https://github.com/danything/denpa.git 2>/dev/null \
   | grep -oE 'refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's|refs/tags/v||' | sort -V | tail -1 || true)
