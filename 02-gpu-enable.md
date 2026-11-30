@@ -22,6 +22,10 @@ libnvmpi（FFmpeg から Jetson のエンコーダを使うための橋渡しラ
 jocover/jetson-ffmpeg の手順でホスト（L4T）上でビルドします。できたものは
 `~/jetson-ffmpeg/install/` に入ります（2026-11-26 に実績のあるビルド）。
 
+このビルドと、下の nvmpi-prebuilt へのまとめは、`scripts/build-libnvmpi.sh`
+がまとめて行います（install-denpa.sh の素材の組み立てで必要になったら、
+案内に従って実行します）。
+
 **コンテナの中で作らないこと。** コンテナの新しいコンパイラ（g++14）で作った libnvmpi は、
 エンコード自体は完走するのに終了処理で落ちることが分かっています（原因は未解明）。
 ホストで作ったものはこの問題が無く、実績があるので、そちらを使います。
@@ -293,3 +297,61 @@ GPU エンコード中かどうかは、ライブ中に `pgrep -af ffmpeg` の�
 `h264_nvmpi` / `hevc_nvmpi` があるかでも確認できます。エンコーダの
 クロックは `/sys/kernel/debug/clk/clk_summary` の `nvenc` の行でも
 見られます（sudo が要ります）。
+
+## コマ数測定を CUDA で (ydif_cuda) (2026-11-30 追加)
+
+録画が終わってからエンコードが始まるまでの待ち時間の主因は、コマ数の
+実測 (fps.ts) でした。30 秒の窓を 5 つ、signalstats の YDIF (フィールド
+間の輝度差) で測る処理で、1 本あたり壁時間で約 3.5 分かかっていました。
+
+対策として、YDIF と同じ値を GPU で計算する自前の CUDA フィルタ
+`ydif_cuda` を FFmpeg に足しました (`patches/ffmpeg-ydif-cuda.patch`)。
+
+- 1 コマから 3 つの値 (メタデータ `lavfi.ydif.TOP` / `FIELDS_PREV` /
+  `FIELDS_WITHIN`) を出し、fps.ts の従来の2系列 (top / fields) と
+  同じ列に組み直して、同じ判定に掛けます
+- デコードは CPU のままです。FFmpeg 標準の NVDEC は、L4T に
+  libnvcuvid が無いため Jetson では使えません (実測)
+- アプリ側は、nvmpi が使える組み立てのときだけ CUDA で測り、
+  失敗したら従来の CPU の測り方に落とします
+
+実測 (Jetson Nano、同じ MPEG-2 の TS・30 秒):
+
+- 値の一致: 本番と同じ ffmpeg で両方の測り方を比べ、top 899 個・
+  fields 1798 個すべてが文字列まで完全一致。fps.ts の判定も同一
+  (60i、rep 0.90 / wr 0.72)
+- 時間: 1 窓 (30 秒ぶん、デコード込み) が約 89 秒 → 約 10 秒
+
+なお CM 検出は signalstats ではなく scdet と silencedetect を使って
+いて、エンコードと並行に走るため、この変更の対象ではありません。
+
+## yadif_cuda の素通りフレームと hwdownload の不一致 (2026-11-30 追加)
+
+プログレッシブの印が付いたフレーム (アニメの BS 録画など) では、
+CUDA でインタレ解除する録画・ライブのエンコードが即座に失敗し、
+denpa が無言でソフトウェアエンコードに落とす問題がありました。
+
+仕組み:
+
+- yadif は共通コードで、インタレの印が無いフレームを素通りさせる
+  (クローンをそのまま出す)。yadif_cuda の場合、そのフレームは
+  入力側の hw frames context を参照したままになる
+- yadif_cuda は config_output で出力用に新しい context を作り、
+  直後の hwdownload はその context で設定されるため、素通りの
+  フレームを受け付けず EINVAL で落ちる
+- インタレの印がある素材では全フレームがカーネルを通り、出力側の
+  context から出るため問題が起きない
+
+対策として、FFmpeg 側に `patches/ffmpeg-yadif-cuda.patch` を足しました。
+yadif の共通コード (libavfilter/yadif_common.c) の素通り分岐で、
+ハードウェアフレームのときだけ出力リンクの context へ
+`av_hwframe_transfer_data` で移してから出すようにしています。
+ソフトウェアフレームには context が無く、従来通りの素通りです。
+
+検証 (Jetson Nano、プログレッシブ印の実 TS):
+
+- denpa の GPU 引数 (yadif_cuda, deint=interlaced) のまま完走
+  (修正前は即失敗)。約 1.9 倍速
+- 素通りフレームは、yadif_cuda を通さない経路と 60 フレーム全部が
+  MD5 一致 (中身は変えていない)
+- インタレ印の合成入力ではカーネル経路も従来通り動作

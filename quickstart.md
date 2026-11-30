@@ -22,6 +22,15 @@ Jetson Nano 上で行います。キットは `~/denpa-nvmpi/kit/` に置いて�
 - **初回構築**（A1〜A14）: 土台 → denpa 導入 → GPU 化 → 本番切り替え
 - **更新**（B1〜B6）: denpa の版を上げるとき
 
+どちらも対話式のスクリプトがあります。開始時に必要な情報（版・LAN の
+IP アドレスなど）をまとめて聞き、済んだ段階は記録して再実行で続きから
+進みます。以下の手順は、その内訳と手作業で行う場合のものです。
+
+- 初回構築: `scripts/install-denpa.sh`（素材の組み立てで libnvmpi が
+  必要になったら、案内に従って `scripts/build-libnvmpi.sh` を実行し、
+  その後 install-denpa.sh に戻ります）。未検証の参考です
+- 更新: `scripts/update-denpa.sh`（2026-11-30 に本番更新で確認済み）
+
 ---
 
 ## 初回構築

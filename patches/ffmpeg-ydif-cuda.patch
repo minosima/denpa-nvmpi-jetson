@@ -1,0 +1,395 @@
+diff --git a/configure b/configure
+index 628a20e..cccb36f 100755
+--- a/configure
++++ b/configure
+@@ -4294,6 +4294,8 @@ xfade_opencl_filter_deps="opencl"
+ xfade_vulkan_filter_deps="vulkan spirv_compiler"
+ yadif_cuda_filter_deps="ffnvcodec"
+ yadif_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
++ydif_cuda_filter_deps="ffnvcodec"
++ydif_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
+ yadif_videotoolbox_filter_deps="metal corevideo videotoolbox"
+ hstack_vaapi_filter_deps="vaapi_1"
+ vstack_vaapi_filter_deps="vaapi_1"
+diff --git a/libavfilter/Makefile b/libavfilter/Makefile
+index e00652e..faafdaa 100644
+--- a/libavfilter/Makefile
++++ b/libavfilter/Makefile
+@@ -593,6 +593,8 @@ OBJS-$(CONFIG_XSTACK_FILTER)                 += vf_stack.o framesync.o
+ OBJS-$(CONFIG_YADIF_FILTER)                  += vf_yadif.o yadif_common.o
+ OBJS-$(CONFIG_YADIF_CUDA_FILTER)             += vf_yadif_cuda.o vf_yadif_cuda.ptx.o \
+                                                 yadif_common.o cuda/load_helper.o
++OBJS-$(CONFIG_YDIF_CUDA_FILTER)              += vf_ydif_cuda.o vf_ydif_cuda.ptx.o \
++                                                cuda/load_helper.o
+ OBJS-$(CONFIG_YADIF_VIDEOTOOLBOX_FILTER)     += vf_yadif_videotoolbox.o \
+                                                 metal/vf_yadif_videotoolbox.metallib.o \
+                                                 metal/utils.o \
+diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
+index 931ac84..b02c25c 100644
+--- a/libavfilter/allfilters.c
++++ b/libavfilter/allfilters.c
+@@ -555,6 +555,7 @@ extern const FFFilter ff_vf_xpsnr;
+ extern const FFFilter ff_vf_xstack;
+ extern const FFFilter ff_vf_yadif;
+ extern const FFFilter ff_vf_yadif_cuda;
++extern const FFFilter ff_vf_ydif_cuda;
+ extern const FFFilter ff_vf_yadif_videotoolbox;
+ extern const FFFilter ff_vf_yaepblur;
+ extern const FFFilter ff_vf_zmq;
+diff --git a/libavfilter/vf_ydif_cuda.c b/libavfilter/vf_ydif_cuda.c
+new file mode 100644
+index 0000000..73e0e38
+--- /dev/null
++++ b/libavfilter/vf_ydif_cuda.c
+@@ -0,0 +1,281 @@
++/*
++ * ydif_cuda - compute signalstats-YDIF-equivalent field difference
++ * metrics on CUDA frames.
++ *
++ * For every frame, three luma difference sums are computed on the GPU
++ * and published as frame metadata, divided by the field pixel count
++ * exactly like signalstats divides by its frame size:
++ *
++ *   lavfi.ydif.TOP          dify(top field, previous top field)
++ *   lavfi.ydif.FIELDS_PREV  dify(top field, previous bottom field)
++ *   lavfi.ydif.FIELDS_WITHIN dify(bottom field, top field)
++ *
++ * These are the two series denpa's fps.ts builds out of
++ * `field=type=top,signalstats` and `separatefields,signalstats`:
++ * the TOP values form the first series directly, and interleaving
++ * FIELDS_PREV / FIELDS_WITHIN per frame forms the second. The sums
++ * are accumulated in 64-bit integers, so the values are exact.
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "libavutil/avassert.h"
++#include "libavutil/dict.h"
++#include "libavutil/hwcontext.h"
++#include "libavutil/hwcontext_cuda_internal.h"
++#include "libavutil/cuda_check.h"
++#include "libavutil/pixdesc.h"
++
++#include "filters.h"
++
++#include "cuda/load_helper.h"
++
++extern const unsigned char ff_vf_ydif_cuda_ptx_data[];
++extern const unsigned int ff_vf_ydif_cuda_ptx_len;
++
++typedef struct YdifCudaContext {
++    const AVClass *class;
++
++    AVCUDADeviceContext *hwctx;
++    AVBufferRef         *device_ref;
++    AVBufferRef         *input_frames_ref;
++    AVHWFramesContext   *input_frames;
++
++    CUmodule    cu_module;
++    CUfunction  cu_func;
++    CUdeviceptr d_out;  /* 3 x unsigned long long accumulators */
++    AVFrame    *prev;   /* previous frame, kept as a reference */
++} YdifCudaContext;
++
++#define CHECK_CU(x) FF_CUDA_CHECK_DL(ctx, s->hwctx->internal->cuda_dl, x)
++
++static int filter_frame(AVFilterLink *inlink, AVFrame *frame)
++{
++    AVFilterContext *ctx = inlink->dst;
++    AVFilterLink *outlink = ctx->outputs[0];
++    YdifCudaContext *s = ctx->priv;
++    CudaFunctions *cu = s->hwctx->internal->cuda_dl;
++    CUcontext dummy;
++    unsigned long long zeros[3] = { 0, 0, 0 };
++    unsigned long long sums[3]  = { 0, 0, 0 };
++    CUdeviceptr cur_ptr, prev_ptr;
++    int cur_pitch, prev_pitch, w, fh, has_prev;
++    double fs;
++    char buf[32];
++    void *args[8];
++    int ret;
++
++    w  = frame->width;
++    fh = frame->height / 2;
++    if (fh < 1) {
++        av_frame_free(&frame);
++        return AVERROR(EINVAL);
++    }
++    has_prev  = s->prev != NULL;
++    cur_ptr   = (CUdeviceptr)frame->data[0];
++    cur_pitch = frame->linesize[0];
++    prev_ptr   = has_prev ? (CUdeviceptr)s->prev->data[0] : cur_ptr;
++    prev_pitch = has_prev ? s->prev->linesize[0] : cur_pitch;
++
++    args[0] = &cur_ptr;
++    args[1] = &cur_pitch;
++    args[2] = &prev_ptr;
++    args[3] = &prev_pitch;
++    args[4] = &w;
++    args[5] = &fh;
++    args[6] = &has_prev;
++    args[7] = &s->d_out;
++
++    ret = CHECK_CU(cu->cuCtxPushCurrent(s->hwctx->cuda_ctx));
++    if (ret < 0) {
++        av_frame_free(&frame);
++        return ret;
++    }
++
++    ret = CHECK_CU(cu->cuMemcpyHtoDAsync(s->d_out, zeros, sizeof(zeros),
++                                         s->hwctx->stream));
++    if (ret >= 0)
++        ret = CHECK_CU(cu->cuLaunchKernel(s->cu_func,
++                                          256, 1, 1, 256, 1, 1,
++                                          0, s->hwctx->stream, args, NULL));
++    if (ret >= 0)
++        ret = CHECK_CU(cu->cuMemcpyDtoHAsync(sums, s->d_out, sizeof(sums),
++                                             s->hwctx->stream));
++    if (ret >= 0)
++        ret = CHECK_CU(cu->cuStreamSynchronize(s->hwctx->stream));
++
++    CHECK_CU(cu->cuCtxPopCurrent(&dummy));
++
++    if (ret < 0) {
++        av_frame_free(&frame);
++        return ret;
++    }
++
++    fs = (double)w * fh;
++    snprintf(buf, sizeof(buf), "%g", 1.0 * sums[0] / fs);
++    av_dict_set(&frame->metadata, "lavfi.ydif.TOP", buf, 0);
++    snprintf(buf, sizeof(buf), "%g", 1.0 * sums[1] / fs);
++    av_dict_set(&frame->metadata, "lavfi.ydif.FIELDS_PREV", buf, 0);
++    snprintf(buf, sizeof(buf), "%g", 1.0 * sums[2] / fs);
++    av_dict_set(&frame->metadata, "lavfi.ydif.FIELDS_WITHIN", buf, 0);
++
++    av_frame_free(&s->prev);
++    s->prev = av_frame_clone(frame);
++    if (!s->prev) {
++        av_frame_free(&frame);
++        return AVERROR(ENOMEM);
++    }
++
++    return ff_filter_frame(outlink, frame);
++}
++
++static av_cold void ydif_cuda_uninit(AVFilterContext *ctx)
++{
++    YdifCudaContext *s = ctx->priv;
++    CUcontext dummy;
++
++    av_frame_free(&s->prev);
++
++    if (s->hwctx && s->cu_module) {
++        CudaFunctions *cu = s->hwctx->internal->cuda_dl;
++        if (CHECK_CU(cu->cuCtxPushCurrent(s->hwctx->cuda_ctx)) >= 0) {
++            if (s->d_out)
++                CHECK_CU(cu->cuMemFree(s->d_out));
++            CHECK_CU(cu->cuModuleUnload(s->cu_module));
++            CHECK_CU(cu->cuCtxPopCurrent(&dummy));
++        }
++    }
++
++    av_buffer_unref(&s->device_ref);
++    s->hwctx = NULL;
++    av_buffer_unref(&s->input_frames_ref);
++    s->input_frames = NULL;
++}
++
++static int config_input(AVFilterLink *inlink)
++{
++    FilterLink        *l = ff_filter_link(inlink);
++    AVFilterContext *ctx = inlink->dst;
++    YdifCudaContext *s  = ctx->priv;
++
++    if (!l->hw_frames_ctx) {
++        av_log(ctx, AV_LOG_ERROR, "A hardware frames reference is "
++               "required to associate the processing device.\n");
++        return AVERROR(EINVAL);
++    }
++
++    s->input_frames_ref = av_buffer_ref(l->hw_frames_ctx);
++    if (!s->input_frames_ref) {
++        av_log(ctx, AV_LOG_ERROR, "An input frames reference create "
++               "failed.\n");
++        return AVERROR(ENOMEM);
++    }
++    s->input_frames = (AVHWFramesContext*)s->input_frames_ref->data;
++
++    return 0;
++}
++
++static int config_output(AVFilterLink *outlink)
++{
++    FilterLink      *l = ff_filter_link(outlink);
++    AVFilterContext *ctx = outlink->src;
++    YdifCudaContext *s = ctx->priv;
++    CudaFunctions *cu;
++    CUcontext dummy;
++    int ret = 0;
++
++    av_assert0(s->input_frames);
++
++    /* hwupload_cuda keeps the source layout: MPEG-2 material arrives
++     * as planar YUV420P in CUDA memory, NV12 is also fine. Only the
++     * luma plane is read, and it is data[0] in both layouts. */
++    if (s->input_frames->sw_format != AV_PIX_FMT_NV12 &&
++        s->input_frames->sw_format != AV_PIX_FMT_YUV420P) {
++        av_log(ctx, AV_LOG_ERROR, "ydif_cuda only supports NV12 or "
++               "YUV420P CUDA frames (got %s).\n",
++               av_get_pix_fmt_name(s->input_frames->sw_format));
++        return AVERROR(EINVAL);
++    }
++
++    s->device_ref = av_buffer_ref(s->input_frames->device_ref);
++    if (!s->device_ref) {
++        av_log(ctx, AV_LOG_ERROR, "A device reference create failed.\n");
++        return AVERROR(ENOMEM);
++    }
++    s->hwctx = ((AVHWDeviceContext*)s->device_ref->data)->hwctx;
++    cu = s->hwctx->internal->cuda_dl;
++
++    /* Frames pass through unchanged: the output shares the input's
++     * hardware frames context. */
++    l->hw_frames_ctx = av_buffer_ref(s->input_frames_ref);
++    if (!l->hw_frames_ctx)
++        return AVERROR(ENOMEM);
++
++    ret = CHECK_CU(cu->cuCtxPushCurrent(s->hwctx->cuda_ctx));
++    if (ret < 0)
++        return ret;
++
++    ret = ff_cuda_load_module(ctx, s->hwctx, &s->cu_module,
++                              ff_vf_ydif_cuda_ptx_data,
++                              ff_vf_ydif_cuda_ptx_len);
++    if (ret >= 0)
++        ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func, s->cu_module,
++                                               "ydif_compute"));
++    if (ret >= 0)
++        ret = CHECK_CU(cu->cuMemAlloc(&s->d_out,
++                                      3 * sizeof(unsigned long long)));
++
++    CHECK_CU(cu->cuCtxPopCurrent(&dummy));
++
++    return ret;
++}
++
++static const AVClass ydif_cuda_class = {
++    .class_name = "ydif_cuda",
++    .item_name  = av_default_item_name,
++    .version    = LIBAVUTIL_VERSION_INT,
++    .category   = AV_CLASS_CATEGORY_FILTER,
++};
++
++static const AVFilterPad ydif_cuda_inputs[] = {
++    {
++        .name         = "default",
++        .type         = AVMEDIA_TYPE_VIDEO,
++        .filter_frame = filter_frame,
++        .config_props = config_input,
++    },
++};
++
++static const AVFilterPad ydif_cuda_outputs[] = {
++    {
++        .name         = "default",
++        .type         = AVMEDIA_TYPE_VIDEO,
++        .config_props = config_output,
++    },
++};
++
++const FFFilter ff_vf_ydif_cuda = {
++    .p.name         = "ydif_cuda",
++    .p.description  = NULL_IF_CONFIG_SMALL("Compute YDIF field difference metrics on CUDA frames"),
++    .p.priv_class   = &ydif_cuda_class,
++    .priv_size      = sizeof(YdifCudaContext),
++    .uninit         = ydif_cuda_uninit,
++    FILTER_SINGLE_PIXFMT(AV_PIX_FMT_CUDA),
++    FILTER_INPUTS(ydif_cuda_inputs),
++    FILTER_OUTPUTS(ydif_cuda_outputs),
++    .flags_internal = FF_FILTER_FLAG_HWFRAME_AWARE,
++};
+diff --git a/libavfilter/vf_ydif_cuda.cu b/libavfilter/vf_ydif_cuda.cu
+new file mode 100644
+index 0000000..bc12d22
+--- /dev/null
++++ b/libavfilter/vf_ydif_cuda.cu
+@@ -0,0 +1,64 @@
++/*
++ * ydif_cuda kernel: signalstats-YDIF-equivalent field difference sums.
++ *
++ * One pass over the field pixels of a frame computes all three sums
++ * denpa's fps measurement needs, in 64-bit integers (exact):
++ *
++ *   out[0]  sum |top_t - top_{t-1}|        (0 when has_prev == 0)
++ *   out[1]  sum |top_t - bottom_{t-1}|     (0 when has_prev == 0)
++ *   out[2]  sum |bottom_t - top_t|
++ *
++ * Luma plane only; rows are addressed through the frame pitch, and
++ * field rows are every second row starting at row offset 0 (top)
++ * or 1 (bottom), matching `field=type=top` / `separatefields` on
++ * top-field-first material.
++ */
++
++extern "C" __global__ void ydif_compute(const unsigned char *cur,
++                                        int cur_pitch,
++                                        const unsigned char *prev,
++                                        int prev_pitch,
++                                        int w, int fh, int has_prev,
++                                        unsigned long long *out)
++{
++    __shared__ unsigned long long sh0[256];
++    __shared__ unsigned long long sh1[256];
++    __shared__ unsigned long long sh2[256];
++
++    unsigned long long s0 = 0, s1 = 0, s2 = 0;
++    const int n = w * fh;
++
++    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n;
++         i += gridDim.x * blockDim.x) {
++        const int y = i / w;
++        const int x = i - y * w;
++        const unsigned char ct = cur[(2 * y) * cur_pitch + x];
++        const unsigned char cb = cur[(2 * y + 1) * cur_pitch + x];
++
++        s2 += (unsigned long long)abs((int)cb - (int)ct);
++        if (has_prev) {
++            const unsigned char pt = prev[(2 * y) * prev_pitch + x];
++            const unsigned char pb = prev[(2 * y + 1) * prev_pitch + x];
++            s0 += (unsigned long long)abs((int)ct - (int)pt);
++            s1 += (unsigned long long)abs((int)ct - (int)pb);
++        }
++    }
++
++    sh0[threadIdx.x] = s0;
++    sh1[threadIdx.x] = s1;
++    sh2[threadIdx.x] = s2;
++    __syncthreads();
++    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
++        if (threadIdx.x < s) {
++            sh0[threadIdx.x] += sh0[threadIdx.x + s];
++            sh1[threadIdx.x] += sh1[threadIdx.x + s];
++            sh2[threadIdx.x] += sh2[threadIdx.x + s];
++        }
++        __syncthreads();
++    }
++    if (threadIdx.x == 0) {
++        atomicAdd(&out[0], sh0[0]);
++        atomicAdd(&out[1], sh1[0]);
++        atomicAdd(&out[2], sh2[0]);
++    }
++}

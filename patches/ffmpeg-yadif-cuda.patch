@@ -1,0 +1,52 @@
+diff --git a/libavfilter/yadif_common.c b/libavfilter/yadif_common.c
+index 2b1c9bc..b0ec9a1 100644
+--- a/libavfilter/yadif_common.c
++++ b/libavfilter/yadif_common.c
+@@ -21,6 +21,7 @@
+ 
+ #include "libavutil/avassert.h"
+ #include "libavutil/imgutils.h"
++#include "libavutil/hwcontext.h"
+ #include "filters.h"
+ #include "video.h"
+ #include "yadif.h"
+@@ -156,6 +157,39 @@ int ff_yadif_filter_frame(AVFilterLink *link, AVFrame *frame)
+         if (!yadif->out)
+             return AVERROR(ENOMEM);
+ 
++        /* A passed-through hardware frame still references the input
++         * link's frame context, while downstream filters are configured
++         * with this filter's output frame context (yadif_cuda creates a
++         * new one in config_output, and hwdownload rejects frames from
++         * any other context). Move the frame into the output context so
++         * every frame leaves in the context negotiated on the output
++         * link. Software frames have no frame context and keep the
++         * zero-cost clone above. */
++        if (yadif->out->hw_frames_ctx) {
++            FilterLink *ol = ff_filter_link(ctx->outputs[0]);
++
++            if (ol->hw_frames_ctx &&
++                yadif->out->hw_frames_ctx->data != ol->hw_frames_ctx->data) {
++                AVFrame *moved = ff_get_video_buffer(ctx->outputs[0],
++                                                     link->w, link->h);
++                int err;
++
++                if (!moved) {
++                    av_frame_free(&yadif->out);
++                    return AVERROR(ENOMEM);
++                }
++                err = av_hwframe_transfer_data(moved, yadif->out, 0);
++                if (err < 0) {
++                    av_frame_free(&moved);
++                    av_frame_free(&yadif->out);
++                    return err;
++                }
++                av_frame_copy_props(moved, yadif->out);
++                av_frame_free(&yadif->out);
++                yadif->out = moved;
++            }
++        }
++
+         ff_ccfifo_inject(&yadif->cc_fifo, yadif->out);
+         av_frame_free(&yadif->prev);
+         if (yadif->out->pts != AV_NOPTS_VALUE)

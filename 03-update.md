@@ -14,6 +14,36 @@ install.sh は `~/denpa/compose.yml` を上書きしますが、`compose.overrid
 
 ## 手順
 
+通常は、対話式の更新スクリプトを実行すれば済みます。
+
+```bash
+~/denpa-nvmpi/kit/scripts/update-denpa.sh
+```
+
+聞かれるのは、更新先の版（候補は GitHub で確認した最新）、このマシンの
+LAN の IP アドレス（確認用 URL のため）、ボリュームのバックアップを取るか
+（候補は「取らない」。更新でボリュームが消えることはなく、万一データベースが
+壊れても録画ファイル自体は動画ファイルとして再生できます。戻せなくなるのは
+ライブラリ情報です）、検証の目視確認と本番切り替えの可否だけです。スクリプトは以下の手順を順に行い、失敗したら段階の名前を
+出して止まります。本番が切り替わるのは、最後の確認に y と答えた後だけです。
+以下は、その内訳と、手作業で行う場合の手順です。
+
+## 実行例（2026-11-30、本番の v2.63.0 → v2.68.0 更新）
+
+update-denpa.sh を本番で実行し、最後まで通ることを確認しました。途中で出る
+エラーメッセージのうち、次のものは想定内で、無視して問題ありません。
+
+- 段階1の install.sh で、自前イメージ denpa-nvmpi の pull が
+  「pull access denied for denpa-nvmpi」と出て止まる（公開されていない
+  イメージのため。スクリプトはその前提で続行します）
+- 検証スタックのログに「エージェントがありません」と出る（検証用は
+  チューナーを繋がない構成のため）
+
+段階4の確認は、検証用アドレス `http://<LAN の IP>:3001/settings/recording` を
+ブラウザで開いて行います。録画設定に「nvmap (Jetson): Jetson (nvmpi):
+H.265 / H.264」と出ていれば正常です。この検証用アドレスは、確認が済むと
+検証スタックが止められて使えなくなります（本番はポート 3000 です）。
+
 ### Jetson Nano作業: 公式の更新を入れる
 
 ```bash
@@ -100,11 +130,13 @@ override の `image:` と `devices:` と `volumes:`（NVENC ファームウェ�
 
 ### アプリ側パッチ（denpa-nvmpi-app.patch）が当たらない
 
-対象は v2.63.0 の時点で18ファイルです。まとまりは3つあります。
+対象は v2.63.0 の時点で19ファイルです。まとまりは4つあります。
 
 - nvmpi 本体: `src/lib/hw.ts`、`src/lib/server/config.ts`、`src/lib/server/hwenc.ts`
 - デインターレース切替と申告: `src/lib/server/settings.ts`、`src/lib/server/live.ts`、
-  `src/routes/settings/recording/` の2ファイル
+  `src/lib/server/encoder.ts`、`src/routes/settings/recording/` の2ファイル
+- コマ数測定の CUDA 化: `src/lib/server/fps.ts`、`src/lib/server/encoder.ts`
+  （`encoder.ts` はデインターレースと共用）
 - コーデック全表示と解像度の固定: `src/lib/live-choice.ts`、`src/lib/player/core.svelte.ts`、
   `src/lib/components/player/` の3ファイル、`src/lib/server/viewing.ts`、
   `src/routes/live/` の3ファイル、`src/routes/chase/[id]/+page.svelte`
@@ -114,10 +146,13 @@ override の `image:` と `devices:` と `volumes:`（NVENC ファームウェ�
 
 ```bash
 cd ~/denpa-nvmpi/work-<版>/src
-git diff > ~/denpa-nvmpi/kit/patches/denpa-nvmpi-app.patch
+git diff -- . ':(exclude)bun.lock' > ~/denpa-nvmpi/kit/patches/denpa-nvmpi-app.patch
 ```
 
-（当て直した後の状態で `git diff` を取ると、新しいパッチになります）
+（当て直した後の状態で `git diff` を取ると、新しいパッチになります。
+bun.lock はビルドや実行のたびに変わるだけのものなので、パッチには含めません。
+含めたままだと、次の版で bun.lock の部分だけ当たらずに全体が失敗します
+（2026-11-30 に v2.68.0 で実測。ソース18ファイルはそのまま当たりました））
 
 ### ffmpeg 側パッチ（ffmpeg-nvmpi.patch）が当たらない、または組み上がらない
 
