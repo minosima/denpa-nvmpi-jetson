@@ -48,6 +48,9 @@ issue や SNS 等には持ち込まず、このリポジトリの範囲でお願
 - `scripts/update-denpa.sh` — denpa の版を上げる対話式スクリプト（Jetson Nano で実行）。2026-11-30 に本番の v2.63.0 → v2.68.0 更新と v2.68.0 → v2.68.2 更新で確認済み
 - `scripts/build-images.sh` — 版を指定して3イメージを作るスクリプト（Jetson Nano で実行）
 - `scripts/verify-ffmpeg-image.sh` — 作った ffmpeg をデバイス付きコンテナで確かめるスクリプト
+- `LICENSE` — AGPL-3.0 の全文（下の「ライセンス」参照）
+- `licenses/LGPL-2.1.txt` — LGPL-2.1 の全文（FFmpeg 由来のパッチ用）
+- `licenses/MIT-jetson-ffmpeg.txt` — jetson-ffmpeg の MIT ライセンス（原文どおり）
 
 ## 置き場所
 
@@ -70,6 +73,18 @@ Jetson Nano の `~/denpa-nvmpi/kit/` にこのフォルダごと置きます。�
 （上限 716.8MHz に届く場面あり）まで上がります。CPU の負荷は送出の
 解像度やコーデックでは下がらず、主にデコードとデインターレースが
 占めます（デインターレースは 2026-11-29 から GPU の yadif_cuda が担当）。
+
+## ライセンス
+
+このリポジトリ全体は、原則として AGPL-3.0-or-later で提供します（全文は `LICENSE`）。
+由来のあるファイルは、それぞれ元のライセンスに従います。
+
+- `patches/denpa-nvmpi-app.patch` と `docker/` の Dockerfile 3本は、denpa（https://github.com/danything/denpa）の派生であり、AGPL-3.0-or-later です。各ファイルの冒頭にも明記しています
+- `patches/ffmpeg-*.patch` は FFmpeg（https://ffmpeg.org/）の派生であり、LGPL-2.1-or-later です（全文は `licenses/LGPL-2.1.txt`）
+  - そのうち `patches/ffmpeg-nvmpi.patch` の nvmpi エンコーダ部分は、jetson-ffmpeg（https://github.com/jocover/jetson-ffmpeg、MIT）の `ffmpeg_nvmpi.patch` を移植したものです。jetson-ffmpeg の著作権表示と許諾表示は、パッチ内の `libavcodec/nvmpi_enc.c` のヘッダと、`licenses/MIT-jetson-ffmpeg.txt`（jetson-ffmpeg の LICENSE の原文どおり）に残しています
+- 上記以外のファイル（手順書・スクリプトなど、このキットの作者が書いたもの）も、AGPL-3.0-or-later で提供します
+
+なお、このキットでビルドする FFmpeg は再配布できない構成（`--enable-nonfree`）を含むため、配布しているのはソース（パッチ）のみで、ビルド済みイメージは配布していません。
 
 ## 現在の状態（2026-11-29）
 

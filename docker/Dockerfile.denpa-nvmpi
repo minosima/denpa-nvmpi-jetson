@@ -1,3 +1,6 @@
+# このファイルは denpa (https://github.com/danything/denpa) のイメージ構成を
+# 元にした派生ファイルです。denpa と同じく AGPL-3.0-or-later で提供します
+# (リポジトリの LICENSE を参照)。
 # Jetson Nano 用 denpa 検証イメージ。
 # 土台は本番の ghcr.io/danything/denpa:2.61.0 で、次だけを差し替える:
 # - ffmpeg / ffprobe / libav* を nvmpi 入りの自前ビルド (denpa-ffmpeg-nvmpi の /out) に

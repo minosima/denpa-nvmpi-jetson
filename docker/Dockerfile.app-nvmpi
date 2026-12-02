@@ -1,3 +1,6 @@
+# このファイルは denpa (https://github.com/danything/denpa) の Dockerfile を
+# 元にした派生ファイルです。denpa と同じく AGPL-3.0-or-later で提供します
+# (リポジトリの LICENSE を参照)。
 # denpa のアプリを、nvmpi 対応に直したソースから組む。
 # 上流 Dockerfile の deps 段と build 段をそのまま写したもの (bun のバージョンも合わせる)。
 # 出力は上流の app-files 段と同じ一式を scratch に出す。build/ だけでは足りない:

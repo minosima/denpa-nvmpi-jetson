@@ -1,3 +1,9 @@
+# FFmpeg への変更パッチ (denpa-nvmpi キット)
+#
+# このパッチは FFmpeg (https://ffmpeg.org/) に対する差分であり、FFmpeg の
+# 派生作品です。FFmpeg と同じく LGPL-2.1-or-later で提供します
+# (リポジトリの licenses/LGPL-2.1.txt を参照)。
+
 diff --git a/configure b/configure
 index 628a20e..cccb36f 100755
 --- a/configure

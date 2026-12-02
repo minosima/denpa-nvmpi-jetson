@@ -1,3 +1,6 @@
+# このファイルは denpa (https://github.com/danything/denpa) の Dockerfile を
+# 元にした派生ファイルです。denpa と同じく AGPL-3.0-or-later で提供します
+# (リポジトリの LICENSE を参照)。
 # denpa の ffmpeg 段 (Dockerfile の AS ffmpeg) を Jetson Nano 向けに変えたもの。
 # 上流との差分:
 # - Rockchip MPP は組まない (対象ハードウェアが無い)。代わりに nvmpi を有効化する
