@@ -879,7 +879,7 @@ index c548891..2e0f779 100644
    const usable = devices.filter((d) =>
      HW_KINDS.some((kind) => d[kind].length > 0),
 diff --git a/src/lib/server/live.ts b/src/lib/server/live.ts
-index d5492c0..52ccdfc 100644
+index d5492c0..b133f94 100644
 --- a/src/lib/server/live.ts
 +++ b/src/lib/server/live.ts
 @@ -124,7 +124,12 @@ import { config } from "./config";
@@ -896,22 +896,10 @@ index d5492c0..52ccdfc 100644
  import { followOnAir } from "./epg";
  import { emit, type Yielded } from "./events";
  import { pruneExpired } from "./expiring";
-@@ -523,6 +528,31 @@ function broadcastFilters(smooth: boolean): string[] {
+@@ -523,6 +528,13 @@ function broadcastFilters(smooth: boolean): string[] {
    return smooth ? [deinterlace(true)] : [deinterlace(false), "fps=30000/1001"];
  }
  
-+/**
-+ * ライブのインタレ解除のフィルタ。設定 (`settings.liveDeint`) で「しない」(`off`) を
-+ * 選んでいるときは解除を挟まず、29.97 にそろえるだけにする。織り目のままになる代わりに、
-+ * CPU のいちばん重い処理が消える。「1 コマずつ」(`frame`) のときは `smooth` が false で
-+ * 届くので、`broadcastFilters` の 30 コマ側になる
-+ */
-+function liveBroadcastFilters(smooth: boolean): string[] {
-+  return settings().liveDeint === "off"
-+    ? ["fps=30000/1001"]
-+    : broadcastFilters(smooth);
-+}
-+
 +/** Jetson (nvmpi) のときの放送フィルタ。インタレ解除を GPU でやる (`encoder.deinterlaceCuda`) */
 +function broadcastFiltersCuda(smooth: boolean): string[] {
 +  return smooth
@@ -919,33 +907,15 @@ index d5492c0..52ccdfc 100644
 +    : [deinterlaceCuda(false), "fps=30000/1001"];
 +}
 +
-+function liveBroadcastFiltersCuda(smooth: boolean): string[] {
-+  return settings().liveDeint === "off"
-+    ? ["fps=30000/1001"]
-+    : broadcastFiltersCuda(smooth);
-+}
-+
  /**
   * 映像のエンコード方式。**見ている人が選べる** (`LiveCodec`)。
   *
-@@ -604,7 +634,9 @@ export function videoArgs(
-   half = false,
- ): { input: string[]; filter: string; encoder: string[] } {
-   if (rung !== 0) return rungVideo(codec, hw, interlaced, rung, fps);
--  const smooth = !(half && interlaced);
-+  // 設定のインタレ解除の出し方 (`liveDeint`)。「1 コマずつ」か「しない」なら 59.94p にしない
-+  const smooth =
-+    !(half && interlaced) && (!interlaced || settings().liveDeint === "field");
-   // キーフレームは放送 (60 コマ。半分に間引けば 30 コマ) で 1 秒ごと。合流の待ちはキーフレームの間隔で決まる。
-   // エンコード済みの録画の変換 (`interlaced` が false) は元のコマ数に関係なく 60 コマごと
-   const gop = smooth ? "60" : "30";
-@@ -615,12 +647,22 @@ export function videoArgs(
+@@ -615,12 +627,21 @@ export function videoArgs(
        null,
        !smooth,
      );
 +    // Jetson (nvmpi) でインタレ解除をするなら GPU でやる。デバイス初期化もそのときだけ付ける
-+    const cudaDeint =
-+      hw.way.kind === "nvmpi" && interlaced && settings().liveDeint !== "off";
++    const cudaDeint = hw.way.kind === "nvmpi" && interlaced;
      return {
 -      input: gpu.input,
 +      input: cudaDeint ? [...gpu.input, ...CUDA_DEVICE_ARGS] : gpu.input,
@@ -956,15 +926,15 @@ index d5492c0..52ccdfc 100644
 +        : [
 +            ...(interlaced
 +              ? cudaDeint
-+                ? liveBroadcastFiltersCuda(smooth)
-+                : liveBroadcastFilters(smooth)
++                ? broadcastFiltersCuda(smooth)
++                : broadcastFilters(smooth)
 +              : []),
 +            ...gpu.filter,
 +          ]
        ).join(","),
        // -g はソフトウェアと揃える
        encoder: [
-@@ -635,7 +677,7 @@ export function videoArgs(
+@@ -635,7 +656,7 @@ export function videoArgs(
    if (codec === "hevc") throw new Error("H.265 は GPU でだけエンコードします");
    return {
      input: [],
@@ -973,7 +943,7 @@ index d5492c0..52ccdfc 100644
      encoder: softwareArgs(codec, gop),
    };
  }
-@@ -735,13 +777,24 @@ function rungVideo(
+@@ -735,13 +756,24 @@ function rungVideo(
    // 元のコマ数のまま出すか (エンコード済みで、元が段のコマ数以下)
    const keep = !interlaced && fps !== null && fps > 0 && fps <= spec.fps;
    const gop = ["-g", String(keep ? Math.max(1, Math.round(fps)) : spec.fps)];
@@ -1000,7 +970,7 @@ index d5492c0..52ccdfc 100644
    ];
    if (hw !== null) {
      const full = hw.full && interlaced;
-@@ -750,7 +803,7 @@ function rungVideo(
+@@ -750,7 +782,7 @@ function rungVideo(
        bps,
      });
      return {
@@ -1009,7 +979,7 @@ index d5492c0..52ccdfc 100644
        filter: (full ? gpu.filter : [...cpu, ...gpu.filter]).join(","),
        encoder: [
          "-c:v",
-@@ -1369,6 +1422,29 @@ export function liveHwFailed(codec: StreamCodec, hw: LiveHw): boolean {
+@@ -1369,6 +1401,29 @@ export function liveHwFailed(codec: StreamCodec, hw: LiveHw): boolean {
    return remembered(gpuFailed, hwKey(codec, hw));
  }
  
@@ -1039,7 +1009,7 @@ index d5492c0..52ccdfc 100644
  /**
   * GPU でエンコードできなかった経路を覚える。しばらくは `pickLiveHw` がソフトウェアを返す。
   *
-@@ -2136,7 +2212,10 @@ class Session {
+@@ -2136,7 +2191,10 @@ class Session {
            : (this.channel.split("@")[0] ?? this.channel),
        // 受けた局はライブの答えだけに載せる (追っかけには付けない)
        ...(this.source === undefined ? { serviceId: this.serviceId } : {}),
@@ -1051,7 +1021,7 @@ index d5492c0..52ccdfc 100644
        codec: this.codec,
        raw: this.raw,
        rung: this.rung,
-@@ -4961,7 +5040,7 @@ export function attend(connection: Connection): void {
+@@ -4961,7 +5019,7 @@ export function attend(connection: Connection): void {
              channelType,
              channel,
              serviceId,
@@ -1060,56 +1030,6 @@ index d5492c0..52ccdfc 100644
              codec,
              raw,
              rung,
-diff --git a/src/lib/server/settings.ts b/src/lib/server/settings.ts
-index 85b8270..3676ca7 100644
---- a/src/lib/server/settings.ts
-+++ b/src/lib/server/settings.ts
-@@ -50,6 +50,14 @@ interface Settings {
-    * H.265 は GPU でだけエンコードするので、どの GPU でも H.265 を外すと、ライブで H.265 を出さない (`live.liveHevc`)
-    */
-   liveHwAllow: HwAllow;
-+  /**
-+   * **ライブ (と追っかけ) のインタレ解除の出し方。** `field` は 1 フィールドから 1 コマ作る
-+   * 59.94p (既定。今までどおり)、`frame` は 1 コマずつ出して 29.97p、`off` は解除しない。
-+   * 解除は CPU の `bwdif` で、非力な機材ではエンコード全体が実時間に追いつかなくなる。
-+   * そのときの逃げ道として選べるようにしてある (`server/live.ts` の `videoArgs`)。
-+   * 録画のエンコードは読まない (あちらは実時間に追いつく必要がなく、コマ数は中身で決める)
-+   */
-+  liveDeint: LiveDeint;
-   /** エンコードするか。**コーデックの選択から決まる** (`none` 以外なら する) */
-   encode: boolean;
-   /** エンコードしたあとも元の TS を残すか */
-@@ -115,6 +123,14 @@ interface Settings {
-   seasonal: boolean;
- }
- 
-+/** ライブのインタレ解除の出し方 (`Settings.liveDeint`) */
-+export type LiveDeint = "field" | "frame" | "off";
-+
-+/** インタレ解除の出し方を読む。`frame`・`off` 以外 (壊れた値・未設定) は既定の `field` */
-+export function parseLiveDeint(value: string | undefined): LiveDeint {
-+  return value === "frame" || value === "off" ? value : "field";
-+}
-+
- /** 本数の上限に選べる幅 */
- export const TRANSCODE_LIMIT_MAX = 16;
- 
-@@ -190,6 +206,7 @@ const SETTING_KEYS = [
-   "codec",
-   "hwAllow",
-   "liveHwAllow",
-+  "liveDeint",
-   "keepOriginal",
-   "postalCode",
-   "prefecture",
-@@ -224,6 +241,7 @@ export function settings(): Settings {
-     codecs,
-     hwAllow: parseHwAllow(stored("hwAllow")),
-     liveHwAllow: parseHwAllow(stored("liveHwAllow")),
-+    liveDeint: parseLiveDeint(stored("liveDeint")),
-     encode: codecs.length > 0,
-     keepOriginal: flag("keepOriginal", false),
-     postalCode: normalizePostalCode(stored("postalCode") ?? ""),
 diff --git a/src/lib/server/viewing.ts b/src/lib/server/viewing.ts
 index e845700..6c2a2e3 100644
 --- a/src/lib/server/viewing.ts
@@ -1225,80 +1145,3 @@ index 216d7c9..ff69fdd 100644
                audio={liveAudio(AUDIO, player)}
                subtitle={liveSubtitle(CAPTION, player)}
              />
-diff --git a/src/routes/settings/recording/+page.server.ts b/src/routes/settings/recording/+page.server.ts
-index 7164be9..446a5e3 100644
---- a/src/routes/settings/recording/+page.server.ts
-+++ b/src/routes/settings/recording/+page.server.ts
-@@ -18,6 +18,7 @@ import {
-   probe,
- } from "#lib/server/hwenc.js";
- import {
-+  parseLiveDeint,
-   parseTranscodeLimit,
-   saveSettings,
-   settings,
-@@ -115,6 +116,10 @@ export const actions = {
-       LIVE_CODECS.map((codec) => codec.id),
-       settings().liveHwAllow,
-     );
-+    // ライブのインタレ解除の出し方。欄が無ければ前のまま (parseLiveDeint が壊れた値を既定に寄せる)
-+    const rawDeint = form.get("liveDeint");
-+    const liveDeint =
-+      rawDeint === null ? undefined : parseLiveDeint(String(rawDeint));
-     saveSettings({
-       // 並びは HW_CODECS のまま (AV1 → H.265 → H.264)
-       codecs,
-@@ -122,6 +127,7 @@ export const actions = {
-       hwAllow,
-       liveHwAllow,
-       ...(transcodeLimit === undefined ? {} : { transcodeLimit }),
-+      ...(liveDeint === undefined ? {} : { liveDeint }),
-     });
-     return { success: true, saved: true };
-   },
-diff --git a/src/routes/settings/recording/+page.svelte b/src/routes/settings/recording/+page.svelte
-index 583780c..b24cad3 100644
---- a/src/routes/settings/recording/+page.svelte
-+++ b/src/routes/settings/recording/+page.svelte
-@@ -320,6 +320,41 @@
-             {/snippet}
-           </Lead>
-         </div>
-+        <!--
-+          ライブのインタレ解除の出し方 (`liveDeint`)。解除は CPU の bwdif で、
-+          非力な機材ではライブが実時間に追いつかなくなるので、逃げ道として選べるようにしてある
-+        -->
-+        <div class="field">
-+          <span class="field-label">ライブのインタレ解除</span>
-+          <select
-+            name="liveDeint"
-+            class="narrow"
-+            aria-label="ライブのインタレ解除"
-+          >
-+            <option value="field" selected={recording.liveDeint === "field"}>
-+              59.94 コマ (フィールドごと)
-+            </option>
-+            <option value="frame" selected={recording.liveDeint === "frame"}>
-+              29.97 コマ (フレームごと)
-+            </option>
-+            <option value="off" selected={recording.liveDeint === "off"}>
-+              しない
-+            </option>
-+          </select>
-+          <Lead>
-+            放送 (1080i) をライブで変換するときの、インタレ解除の出し方です
-+            {#snippet more()}
-+              <p>
-+                インタレ解除は CPU で行うので、非力な機材ではエンコードが
-+                実時間に追いつかなくなることがあります。そのときは
-+                「29.97 コマ」にすると処理が軽くなります。「しない」は
-+                いちばん軽い代わりに、動きのある映像で縞 (織り目) が出ます。
-+                録画のエンコードには効きません (あちらは実時間に追いつく
-+                必要がなく、コマ数は中身で決めます)。
-+              </p>
-+            {/snippet}
-+          </Lead>
-+        </div>
-         <div class="field">
-           <span class="field-label">元の TS</span>
-           <CheckRow

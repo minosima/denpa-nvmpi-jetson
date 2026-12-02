@@ -225,8 +225,13 @@ GPU の yadif_cuda に替えます。アプリ側パッチが、録画とライ�
 (段を下げる変換も) の両方で、方式が nvmpi のときだけフィルタを
 `hwupload_cuda,yadif_cuda,hwdownload` に差し替え、CUDA のデバイス
 初期化の引数 (`-init_hw_device cuda=gpu:0 -filter_hw_device gpu`) を
-付けます。設定 `liveDeint` が「しない」のときは従来どおり解除自体を
-しません。ffmpeg 側は Dockerfile で `--enable-cuda-nvcc` を有効化します。
+付けます。ffmpeg 側は Dockerfile で `--enable-cuda-nvcc` を有効化します。
+
+以前は、ライブのインタレ解除の出し方を設定 `liveDeint` で切り替えられる
+ようにしていましたが、2026-12-02 に外しました。本家のインターフェース
+からの改変を最小にするためです。インタレ解除は GPU の yadif_cuda で
+十分に高速に処理できるようになり、CPU の bwdif が実時間に追いつかない
+場合の逃げ道としての切替は不要になりました。
 
 実測 (Jetson Nano):
 
