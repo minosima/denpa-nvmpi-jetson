@@ -879,7 +879,7 @@ index c548891..2e0f779 100644
    const usable = devices.filter((d) =>
      HW_KINDS.some((kind) => d[kind].length > 0),
 diff --git a/src/lib/server/live.ts b/src/lib/server/live.ts
-index d5492c0..b133f94 100644
+index d5492c0..632d0a2 100644
 --- a/src/lib/server/live.ts
 +++ b/src/lib/server/live.ts
 @@ -124,7 +124,12 @@ import { config } from "./config";
@@ -896,7 +896,21 @@ index d5492c0..b133f94 100644
  import { followOnAir } from "./epg";
  import { emit, type Yielded } from "./events";
  import { pruneExpired } from "./expiring";
-@@ -523,6 +528,13 @@ function broadcastFilters(smooth: boolean): string[] {
+@@ -359,6 +364,13 @@ export function encodeArgs(
+     "-probesize",
+     copy ? HEVC_COPY_PROBE : "100000",
+     // GPU デバイスを開く。デコードから GPU なら `-hwaccel` もここ (入力より前でないと効かない)
++    // Jetson (nvmpi) では放送の MPEG-2 も GPU でデコードする (デコーダの名指しは
++    // QSV の `full` と同じやり方)。デコードしたフレームはメモリ上の yuv420p なので、
++    // この後のフィルタはソフトウェアでデコードしたときと同じでよい。
++    // デコードできなければ ffmpeg が終了し、ソフトウェアで再エンコードする (`Session.runEncode`)
++    ...(hw?.way.kind === "nvmpi" && video === "mpeg2" && picture !== null
++      ? ["-c:v", "mpeg2_nvmpi"]
++      : []),
+     ...(picture?.input ?? []),
+     "-i",
+     "pipe:0",
+@@ -523,6 +535,13 @@ function broadcastFilters(smooth: boolean): string[] {
    return smooth ? [deinterlace(true)] : [deinterlace(false), "fps=30000/1001"];
  }
  
@@ -910,7 +924,7 @@ index d5492c0..b133f94 100644
  /**
   * 映像のエンコード方式。**見ている人が選べる** (`LiveCodec`)。
   *
-@@ -615,12 +627,21 @@ export function videoArgs(
+@@ -615,12 +634,21 @@ export function videoArgs(
        null,
        !smooth,
      );
@@ -934,7 +948,7 @@ index d5492c0..b133f94 100644
        ).join(","),
        // -g はソフトウェアと揃える
        encoder: [
-@@ -635,7 +656,7 @@ export function videoArgs(
+@@ -635,7 +663,7 @@ export function videoArgs(
    if (codec === "hevc") throw new Error("H.265 は GPU でだけエンコードします");
    return {
      input: [],
@@ -943,7 +957,7 @@ index d5492c0..b133f94 100644
      encoder: softwareArgs(codec, gop),
    };
  }
-@@ -735,13 +756,24 @@ function rungVideo(
+@@ -735,13 +763,24 @@ function rungVideo(
    // 元のコマ数のまま出すか (エンコード済みで、元が段のコマ数以下)
    const keep = !interlaced && fps !== null && fps > 0 && fps <= spec.fps;
    const gop = ["-g", String(keep ? Math.max(1, Math.round(fps)) : spec.fps)];
@@ -970,7 +984,7 @@ index d5492c0..b133f94 100644
    ];
    if (hw !== null) {
      const full = hw.full && interlaced;
-@@ -750,7 +782,7 @@ function rungVideo(
+@@ -750,7 +789,7 @@ function rungVideo(
        bps,
      });
      return {
@@ -979,7 +993,7 @@ index d5492c0..b133f94 100644
        filter: (full ? gpu.filter : [...cpu, ...gpu.filter]).join(","),
        encoder: [
          "-c:v",
-@@ -1369,6 +1401,29 @@ export function liveHwFailed(codec: StreamCodec, hw: LiveHw): boolean {
+@@ -1369,6 +1408,29 @@ export function liveHwFailed(codec: StreamCodec, hw: LiveHw): boolean {
    return remembered(gpuFailed, hwKey(codec, hw));
  }
  
@@ -1009,7 +1023,7 @@ index d5492c0..b133f94 100644
  /**
   * GPU でエンコードできなかった経路を覚える。しばらくは `pickLiveHw` がソフトウェアを返す。
   *
-@@ -2136,7 +2191,10 @@ class Session {
+@@ -2136,7 +2198,10 @@ class Session {
            : (this.channel.split("@")[0] ?? this.channel),
        // 受けた局はライブの答えだけに載せる (追っかけには付けない)
        ...(this.source === undefined ? { serviceId: this.serviceId } : {}),
@@ -1021,7 +1035,7 @@ index d5492c0..b133f94 100644
        codec: this.codec,
        raw: this.raw,
        rung: this.rung,
-@@ -4961,7 +5019,7 @@ export function attend(connection: Connection): void {
+@@ -4961,7 +5026,7 @@ export function attend(connection: Connection): void {
              channelType,
              channel,
              serviceId,

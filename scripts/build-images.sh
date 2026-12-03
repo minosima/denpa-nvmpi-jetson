@@ -70,7 +70,7 @@ cp "$KIT/docker/Dockerfile.app-nvmpi" "$SRC/Dockerfile.app-nvmpi"
 echo "=== [2/4] ffmpeg イメージ (denpa-ffmpeg-nvmpi:$VER) ==="
 cp "$KIT/docker/Dockerfile.ffmpeg-nvmpi" "$FULL/Dockerfile.ffmpeg-nvmpi"
 mkdir -p "$FULL/patches"
-cp "$KIT/patches/ffmpeg-nvmpi.patch" "$FULL/patches/ffmpeg-nvmpi.patch"
+cp "$KIT/patches/"ffmpeg-*.patch "$FULL/patches/"
 docker build -f "$FULL/Dockerfile.ffmpeg-nvmpi" -t "denpa-ffmpeg-nvmpi:$VER" -t denpa-ffmpeg-nvmpi:latest "$FULL"
 
 echo "=== [3/4] アプリイメージ (denpa-app-nvmpi:$VER) ==="
