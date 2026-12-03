@@ -73,10 +73,11 @@ RUN apt-get update && \
       --enable-ffnvcodec \
       --enable-cuda-nvcc \
       --nvccflags="-gencode arch=compute_53,code=sm_53 -gencode arch=compute_53,code=compute_53 -ccbin /opt/gcc7/usr/bin/g++-7 --compiler-options -I/opt/gcc7/usr/include/c++/7,-I/opt/gcc7/bionic-include/aarch64-linux-gnu/c++/7,-I/opt/gcc7/bionic-include,-I/opt/gcc7/bionic-include/aarch64-linux-gnu" \
+      --extra-cflags="-DNVMPI_USE_REF" \
       --extra-ldflags="-Wl,-rpath-link,/opt/tegra-libs/tegra -Wl,-rpath-link,/opt/tegra-libs/tegra-egl -Wl,-rpath-link,/opt/tegra-libs/egl/usr/lib/aarch64-linux-gnu" \
       --disable-everything \
       --disable-network \
-      --enable-decoder=mpeg2video,h264,aac,opus,libdav1d,png,mjpeg,webp,hevc,ac3,eac3,mp2,aac_latm,wrapped_avframe,pcm_s16le \
+      --enable-decoder=mpeg2video,h264,aac,opus,libdav1d,png,mjpeg,webp,hevc,ac3,eac3,mp2,aac_latm,wrapped_avframe,pcm_s16le,mpeg2_nvmpi,h264_nvmpi,hevc_nvmpi \
       --enable-encoder=libsvtav1,libx264,libopus,aac,h264_vaapi,av1_vaapi,hevc_vaapi,h264_nvmpi,hevc_nvmpi,mpeg2video,mjpeg,rawvideo,wrapped_avframe,pcm_s16le \
       --enable-hwaccel=mpeg2_vaapi,h264_vaapi \
       --enable-demuxer=mpegts,matroska,mov,ffmetadata,image2,png_pipe,jpeg_pipe,webp_pipe \
