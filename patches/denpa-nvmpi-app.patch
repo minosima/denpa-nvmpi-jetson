@@ -504,7 +504,7 @@ index 755d69b..a63ab43 100644
     * NVIDIA の GPU のデバイスファイル (`nvidia0`・`nvidia1` …) を探すフォルダ。在れば NVENC を試す
     * (server/hwenc.ts)。ffmpeg は GPU をデバイスファイルではなく番号 (`-gpu N`) で受けるので、
 diff --git a/src/lib/server/encoder.ts b/src/lib/server/encoder.ts
-index c0ae625..9ec0c09 100644
+index c0ae625..039375f 100644
 --- a/src/lib/server/encoder.ts
 +++ b/src/lib/server/encoder.ts
 @@ -67,7 +67,9 @@ import {
@@ -517,7 +517,7 @@ index c0ae625..9ec0c09 100644
    judgeWindow,
    pickSmooth,
    UNMEASURED,
-@@ -131,6 +133,30 @@ export function deinterlace(smooth: boolean): string {
+@@ -131,6 +133,35 @@ export function deinterlace(smooth: boolean): string {
      : "bwdif=mode=send_frame:deint=interlaced";
  }
  
@@ -531,10 +531,15 @@ index c0ae625..9ec0c09 100644
 + * CUDA の組み込みが無いとフィルタ自体が無いので、nvmpi を使う組み立て
 + * (キットの ffmpeg) でのみ選ぶ
 + */
-+export function deinterlaceCuda(smooth: boolean): string {
-+  return smooth
-+    ? "format=yuv420p,hwupload_cuda,yadif_cuda=mode=send_field:deint=interlaced,hwdownload,format=yuv420p"
-+    : "format=yuv420p,hwupload_cuda,yadif_cuda=mode=send_frame:deint=interlaced,hwdownload,format=yuv420p";
++export function deinterlaceCuda(smooth: boolean, scaleCuda?: string): string {
++  const deint = smooth
++    ? "yadif_cuda=mode=send_field:deint=interlaced"
++    : "yadif_cuda=mode=send_frame:deint=interlaced";
++  // 大きさを変えるときは、CPU へ戻す前に GPU の `scale_cuda` で変える。渡すのは
++  // `scale` と同じ書き方の大きさの指定 (`1280:720` や `w='…':h=720`) で、式の評価と
++  // SAR の付け替えは `scale` と同じになる (ffmpeg の vf_scale_cuda.c で確かめた)
++  const scale = scaleCuda === undefined ? "" : `,scale_cuda=${scaleCuda}`;
++  return `format=yuv420p,hwupload_cuda,${deint}${scale},hwdownload,format=yuv420p`;
 +}
 +
 +/** CUDA のフィルタ (`deinterlaceCuda`) を使うプロセスに付けるデバイス初期化の引数 */
@@ -548,7 +553,7 @@ index c0ae625..9ec0c09 100644
  /**
   * コマ数の実測 1 窓に待つ上限 (ms)。**ffmpeg が固まっても、エンコードの待ち行列を止めたままにしない。**
   * 1 窓は録画の 30 秒ぶん (BS でも約 90 MB) を読んでデコードするだけなので、低い優先度で CPU をライブに譲っても、
-@@ -150,18 +176,41 @@ async function measureWindow(
+@@ -150,18 +181,41 @@ async function measureWindow(
    } catch {
      return UNMEASURED;
    }
@@ -600,20 +605,30 @@ index c0ae625..9ec0c09 100644
  }
  
  /**
-@@ -256,15 +305,20 @@ function videoArgs(
+@@ -256,15 +310,30 @@ function videoArgs(
     * (`HLG_TO_SDR`。ライブの `uhdVideoArgs` と同じ)。理由は docs/encode.md「4K の局の録画」
     */
    const hdr = uhd && codec === "av1";
 +  // Jetson (nvmpi) のときだけ、インタレ解除を GPU でやる (uhd は解除自体が無い)
 +  const cudaDeint = !uhd && hardware?.kind === "nvmpi";
++  /*
++   * 画素を正方形に直すとき (`scale` は `squarePixels` の `scale=W:H,setsar=1`) は、
++   * CUDA でインタレ解除するなら大きさの変更も GPU の `scale_cuda` で CPU へ戻す前に済ませる。
++   * `setsar=1` は CPU へ戻したあとに残すので、出す大きさと SAR は CPU の `scale` のときと変わらない。
++   * 形が違う `scale` が渡されたときは、今までどおり CPU で変える
++   */
++  const square = scale?.match(/^scale=(\d+:\d+),setsar=1$/) ?? null;
++  const cudaSquare = cudaDeint && square !== null ? (square[1] ?? null) : null;
    const steps = uhd
      ? hdr
        ? [HLG_PARAMS]
        : [`scale=-2:${UHD_HEIGHT}`, ...HLG_TO_SDR]
 -    : [deinterlace(smooth), ...(scale === null ? [] : [scale])];
 +    : [
-+        cudaDeint ? deinterlaceCuda(smooth) : deinterlace(smooth),
-+        ...(scale === null ? [] : [scale]),
++        cudaDeint
++          ? deinterlaceCuda(smooth, cudaSquare ?? undefined)
++          : deinterlace(smooth),
++        ...(scale === null ? [] : cudaSquare !== null ? ["setsar=1"] : [scale]),
 +      ];
    if (hardware !== null) {
      /*
@@ -623,7 +638,7 @@ index c0ae625..9ec0c09 100644
       * (Rockchip MPP・NVENC・AMF・VideoToolbox・MediaCodec・V4L2 M2M は出す高さとコマ数でビットレートを決める)。
       * 使うかどうかは `hwChain` (起動時の試しのエンコードと設定)。**落ちたら次の方式か
       * ソフトウェアで再エンコードする** (runJob) ので、ここで保険はかけない
-@@ -276,7 +330,7 @@ function videoArgs(
+@@ -276,7 +345,7 @@ function videoArgs(
      return {
        filter: [...steps, ...hw.filter].join(","),
        encoder: hw.encoder,
@@ -879,7 +894,7 @@ index c548891..2e0f779 100644
    const usable = devices.filter((d) =>
      HW_KINDS.some((kind) => d[kind].length > 0),
 diff --git a/src/lib/server/live.ts b/src/lib/server/live.ts
-index d5492c0..632d0a2 100644
+index d5492c0..f9ef48b 100644
 --- a/src/lib/server/live.ts
 +++ b/src/lib/server/live.ts
 @@ -124,7 +124,12 @@ import { config } from "./config";
@@ -910,21 +925,24 @@ index d5492c0..632d0a2 100644
      ...(picture?.input ?? []),
      "-i",
      "pipe:0",
-@@ -523,6 +535,13 @@ function broadcastFilters(smooth: boolean): string[] {
+@@ -523,6 +535,16 @@ function broadcastFilters(smooth: boolean): string[] {
    return smooth ? [deinterlace(true)] : [deinterlace(false), "fps=30000/1001"];
  }
  
-+/** Jetson (nvmpi) のときの放送フィルタ。インタレ解除を GPU でやる (`encoder.deinterlaceCuda`) */
-+function broadcastFiltersCuda(smooth: boolean): string[] {
++/**
++ * Jetson (nvmpi) のときの放送フィルタ。インタレ解除を GPU でやる (`encoder.deinterlaceCuda`)。
++ * 大きさの指定 (`scaleCuda`) があれば、縮めるのも GPU で CPU へ戻す前に済ませる (`rungVideo`)
++ */
++function broadcastFiltersCuda(smooth: boolean, scaleCuda?: string): string[] {
 +  return smooth
-+    ? [deinterlaceCuda(true)]
-+    : [deinterlaceCuda(false), "fps=30000/1001"];
++    ? [deinterlaceCuda(true, scaleCuda)]
++    : [deinterlaceCuda(false, scaleCuda), "fps=30000/1001"];
 +}
 +
  /**
   * 映像のエンコード方式。**見ている人が選べる** (`LiveCodec`)。
   *
-@@ -615,12 +634,21 @@ export function videoArgs(
+@@ -615,12 +637,21 @@ export function videoArgs(
        null,
        !smooth,
      );
@@ -948,7 +966,7 @@ index d5492c0..632d0a2 100644
        ).join(","),
        // -g はソフトウェアと揃える
        encoder: [
-@@ -635,7 +663,7 @@ export function videoArgs(
+@@ -635,7 +666,7 @@ export function videoArgs(
    if (codec === "hevc") throw new Error("H.265 は GPU でだけエンコードします");
    return {
      input: [],
@@ -957,7 +975,7 @@ index d5492c0..632d0a2 100644
      encoder: softwareArgs(codec, gop),
    };
  }
-@@ -735,13 +763,24 @@ function rungVideo(
+@@ -735,13 +766,29 @@ function rungVideo(
    // 元のコマ数のまま出すか (エンコード済みで、元が段のコマ数以下)
    const keep = !interlaced && fps !== null && fps > 0 && fps <= spec.fps;
    const gop = ["-g", String(keep ? Math.max(1, Math.round(fps)) : spec.fps)];
@@ -970,21 +988,26 @@ index d5492c0..632d0a2 100644
 +      : `scale=-2:${spec.height}`;
 +  // Jetson (nvmpi) のときはインタレ解除を GPU でやる (段を下げても同じ)
 +  const cudaDeint = hw?.way.kind === "nvmpi" && interlaced;
++  /*
++   * CUDA でインタレ解除するときは、縮めるのも同じ式を `scale_cuda` に渡して GPU で済ませる。
++   * 式の評価と SAR の付け替えは `scale` と同じなので、出す大きさと表示の縦横比は変わらない。
++   * エンコード済みの入力 (インタレでない) は GPU へ上げないので、今までどおり CPU で縮める
++   */
    const cpu = [
      ...(interlaced
 -      ? broadcastFilters(false)
 +      ? cudaDeint
-+        ? broadcastFiltersCuda(false)
++        ? broadcastFiltersCuda(false, scale.slice("scale=".length))
 +        : broadcastFilters(false)
        : keep
          ? []
          : [`fps=${spec.fps * 1000}/1001`]),
 -    `scale=-2:${spec.height}`,
-+    scale,
++    ...(cudaDeint ? [] : [scale]),
    ];
    if (hw !== null) {
      const full = hw.full && interlaced;
-@@ -750,7 +789,7 @@ function rungVideo(
+@@ -750,7 +797,7 @@ function rungVideo(
        bps,
      });
      return {
@@ -993,7 +1016,7 @@ index d5492c0..632d0a2 100644
        filter: (full ? gpu.filter : [...cpu, ...gpu.filter]).join(","),
        encoder: [
          "-c:v",
-@@ -1369,6 +1408,29 @@ export function liveHwFailed(codec: StreamCodec, hw: LiveHw): boolean {
+@@ -1369,6 +1416,29 @@ export function liveHwFailed(codec: StreamCodec, hw: LiveHw): boolean {
    return remembered(gpuFailed, hwKey(codec, hw));
  }
  
@@ -1023,7 +1046,7 @@ index d5492c0..632d0a2 100644
  /**
   * GPU でエンコードできなかった経路を覚える。しばらくは `pickLiveHw` がソフトウェアを返す。
   *
-@@ -2136,7 +2198,10 @@ class Session {
+@@ -2136,7 +2206,10 @@ class Session {
            : (this.channel.split("@")[0] ?? this.channel),
        // 受けた局はライブの答えだけに載せる (追っかけには付けない)
        ...(this.source === undefined ? { serviceId: this.serviceId } : {}),
@@ -1035,7 +1058,7 @@ index d5492c0..632d0a2 100644
        codec: this.codec,
        raw: this.raw,
        rung: this.rung,
-@@ -4961,7 +5026,7 @@ export function attend(connection: Connection): void {
+@@ -4961,7 +5034,7 @@ export function attend(connection: Connection): void {
              channelType,
              channel,
              serviceId,
