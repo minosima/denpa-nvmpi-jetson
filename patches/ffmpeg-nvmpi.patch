@@ -91,7 +91,7 @@ Provenance and licenses:
  extern const FFCodec ff_hq_hqa_decoder;
 --- a/libavcodec/nvmpi_enc.c
 +++ b/libavcodec/nvmpi_enc.c
-@@ -0,0 +1,395 @@
+@@ -0,0 +1,484 @@
 +/*
 + * nvmpi encoder glue for FFmpeg 9.1
 + *
@@ -112,6 +112,11 @@ Provenance and licenses:
 + *    bounded grace wait (1 s) before returning AVERROR_EOF.
 + *  - FF_PROFILE_* names replaced by AV_PROFILE_*; AVOption units use the
 + *    designated .unit field.
++ *  - When the negotiated pixel format is AV_PIX_FMT_CUDA, the encoder is
++ *    created in libnvmpi pool mode and frames are handed over with
++ *    nvmpi_encoder_put_frame_cuda() (one GPU-side pitch copy into the
++ *    encoder's dmabuf pool, no download). System-memory frames keep the
++ *    legacy path above.
 + *
 + * The nvmpi encoder glue in this file is based on jetson-ffmpeg
 + * (https://github.com/jocover/jetson-ffmpeg). jetson-ffmpeg is
@@ -150,12 +155,16 @@ Provenance and licenses:
 +
 +#include "config_components.h"
 +
++#include "compat/cuda/dynlink_loader.h"
++
 +#include "avcodec.h"
 +#include "codec_internal.h"
 +#include "encode.h"
 +#include "libavutil/avutil.h"
 +#include "libavutil/common.h"
 +#include "libavutil/frame.h"
++#include "libavutil/hwcontext.h"
++#include "libavutil/hwcontext_cuda.h"
 +#include "libavutil/imgutils.h"
 +#include "libavutil/log.h"
 +#include "libavutil/mem.h"
@@ -210,6 +219,10 @@ Provenance and licenses:
 +    if (avctx->gop_size > 0)
 +        param.idr_interval = param.iframe_interval = avctx->gop_size;
 +
++    /* CUDA frames are fed through the libnvmpi pool (no download).
++     * Any other negotiated format keeps the legacy path. */
++    param.pool_mode = (avctx->pix_fmt == AV_PIX_FMT_CUDA) ? 1 : 0;
++
 +    nvmpi_context->frame = av_frame_alloc();
 +    if (!nvmpi_context->frame)
 +        return AVERROR(ENOMEM);
@@ -220,11 +233,14 @@ Provenance and licenses:
 +        int linesize[4];
 +        nvFrame _nvframe = { 0 };
 +        nvPacket packet  = { 0 };
-+        int i;
 +        int ret;
 +        nvmpictx *_ctx;
 +        nvEncParam hdr_param = param;
 +        int is_hevc = (avctx->codec_id == AV_CODEC_ID_HEVC);
++
++        /* The throwaway encoder is fed the system-memory frames
++         * allocated below, never CUDA frames. */
++        hdr_param.pool_mode = 0;
 +
 +        /* The throwaway encoder only has to yield the parameter sets in
 +         * its first packet. For HEVC, force in-band insertion so they are
@@ -232,12 +248,38 @@ Provenance and licenses:
 +        if (is_hevc)
 +            hdr_param.insert_spspps_idr = 1;
 +
-+        av_image_alloc(dst, linesize, avctx->width, avctx->height, avctx->pix_fmt, 1);
++        /* The dummy frame is system memory by construction: allocate it
++         * as yuv420p even when the encoder itself runs on CUDA frames.
++         * Zero it: the uninitialized bytes are recycled heap, and as a
++         * picture they are noise, whose first IDR is far larger than a
++         * plain picture's (the probe only needs the parameter sets). */
++        if (av_image_alloc(dst, linesize, avctx->width, avctx->height,
++                           AV_PIX_FMT_YUV420P, 1) < 0)
++            return AVERROR(ENOMEM);
++        memset(dst[0], 0, linesize[0] * avctx->height);
++        memset(dst[1], 0, linesize[1] * avctx->height / 2);
++        memset(dst[2], 0, linesize[2] * avctx->height / 2);
 +
 +        _ctx = nvmpi_create_encoder(is_hevc ? NV_VIDEO_CodingHEVC : NV_VIDEO_CodingH264, &hdr_param);
-+        i = 0;
++        if (!_ctx) {
++            av_freep(&dst[0]);
++            return AVERROR_EXTERNAL;
++        }
 +
-+        while (1) {
++        {
++        /* The parameter sets and the first IDR can arrive in separate
++         * packets (a packet holding only the parameter sets comes
++         * first). Collect packets until one of them contains the IDR;
++         * everything before the IDR's start code, across all the
++         * collected packets, is the extradata. (Scanning only the
++         * first packet for the IDR reads past its end when the IDR is
++         * in a later packet.) */
++        uint8_t *acc = NULL;
++        int acc_size = 0;
++        int idr_at = -1;
++        int tries;
++
++        for (tries = 0; tries < 10000 && idr_at < 0; tries++) {
 +            _nvframe.payload[0] = dst[0];
 +            _nvframe.payload[1] = dst[1];
 +            _nvframe.payload[2] = dst[2];
@@ -248,53 +290,70 @@ Provenance and licenses:
 +            nvmpi_encoder_put_frame(_ctx, &_nvframe);
 +
 +            ret = nvmpi_encoder_get_packet(_ctx, &packet);
-+
 +            if (ret < 0)
 +                continue;
 +
-+            if (!is_hevc) {
-+                /* find idr index 0x0000000165 */
-+                while ((packet.payload[i] != 0 || packet.payload[i + 1] != 0 ||
-+                        packet.payload[i + 2] != 0 || packet.payload[i + 3] != 0x01 ||
-+                        packet.payload[i + 4] != 0x65)) {
-+                    i++;
++            {
++                uint8_t *grown = av_realloc(acc, acc_size + packet.payload_size);
++                if (!grown) {
++                    av_free(acc);
++                    nvmpi_encoder_close(_ctx);
++                    av_freep(&dst[0]);
++                    return AVERROR(ENOMEM);
 +                }
-+            } else {
-+                /* find the first IDR slice NAL (type 19/20); everything
-+                 * before its start code is the VPS/SPS/PPS extradata */
-+                int found = -1;
++                acc = grown;
++            }
++            memcpy(acc + acc_size, packet.payload, packet.payload_size);
++            acc_size += packet.payload_size;
++            if (acc_size > 4 * 1024 * 1024)
++                break;
++
++            if (!is_hevc) {
++                /* find the IDR start code 0x0000000165 */
 +                int j;
-+                for (j = 0; j + 5 < packet.payload_size; j++) {
-+                    int sc_len;
-+                    int nal_type;
-+                    if (packet.payload[j] == 0 && packet.payload[j + 1] == 0 &&
-+                        packet.payload[j + 2] == 0 && packet.payload[j + 3] == 1)
-+                        sc_len = 4;
-+                    else if (packet.payload[j] == 0 && packet.payload[j + 1] == 0 &&
-+                             packet.payload[j + 2] == 1)
-+                        sc_len = 3;
-+                    else
-+                        continue;
-+                    nal_type = (packet.payload[j + sc_len] >> 1) & 0x3F;
-+                    if (nal_type == 19 || nal_type == 20) {
-+                        found = j;
++                for (j = 0; j + 4 < acc_size; j++) {
++                    if (acc[j] == 0 && acc[j + 1] == 0 && acc[j + 2] == 0 &&
++                        acc[j + 3] == 0x01 && acc[j + 4] == 0x65) {
++                        idr_at = j;
 +                        break;
 +                    }
 +                }
-+                if (found <= 0) {
-+                    nvmpi_encoder_close(_ctx);
-+                    av_freep(&dst[0]);
-+                    return AVERROR_INVALIDDATA;
++            } else {
++                /* find the first IDR slice NAL (type 19/20) */
++                int j;
++                for (j = 0; j + 5 < acc_size; j++) {
++                    int sc_len;
++                    int nal_type;
++                    if (acc[j] == 0 && acc[j + 1] == 0 &&
++                        acc[j + 2] == 0 && acc[j + 3] == 1)
++                        sc_len = 4;
++                    else if (acc[j] == 0 && acc[j + 1] == 0 && acc[j + 2] == 1)
++                        sc_len = 3;
++                    else
++                        continue;
++                    nal_type = (acc[j + sc_len] >> 1) & 0x3F;
++                    if (nal_type == 19 || nal_type == 20) {
++                        idr_at = j;
++                        break;
++                    }
 +                }
-+                i = found;
 +            }
++        }
 +
-+            avctx->extradata_size = i;
-+            avctx->extradata = av_mallocz(avctx->extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
-+            memcpy(avctx->extradata, packet.payload, avctx->extradata_size);
-+            memset(avctx->extradata + avctx->extradata_size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
++        if (idr_at <= 0) {
++            av_free(acc);
++            nvmpi_encoder_close(_ctx);
++            av_freep(&dst[0]);
++            av_log(avctx, AV_LOG_ERROR,
++                   "nvmpi: no IDR from the header probe encoder\n");
++            return AVERROR_EXTERNAL;
++        }
 +
-+            break;
++        avctx->extradata_size = idr_at;
++        avctx->extradata = av_mallocz(avctx->extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
++        memcpy(avctx->extradata, acc, avctx->extradata_size);
++        memset(avctx->extradata + avctx->extradata_size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
++        av_free(acc);
 +        }
 +
 +        nvmpi_encoder_close(_ctx);
@@ -315,6 +374,35 @@ Provenance and licenses:
 +static int nvmpi_send_frame(nvmpiEncodeContext *nvmpi_context, const AVFrame *frame)
 +{
 +    nvFrame _nvframe = { 0 };
++
++    if (frame->format == AV_PIX_FMT_CUDA) {
++        AVHWFramesContext *hw_frames_ctx;
++        AVCUDADeviceContext *device_ctx;
++        void *planes[3];
++        int i, ret;
++
++        if (!nvmpi_encoder_pool_enabled(nvmpi_context->ctx))
++            return AVERROR_EXTERNAL;
++        if (!frame->hw_frames_ctx)
++            return AVERROR_EXTERNAL;
++
++        hw_frames_ctx = (AVHWFramesContext *) frame->hw_frames_ctx->data;
++        device_ctx    = (AVCUDADeviceContext *) hw_frames_ctx->device_ctx->hwctx;
++
++        for (i = 0; i < 3; i++)
++            planes[i] = frame->data[i];
++
++        ret = nvmpi_encoder_put_frame_cuda(nvmpi_context->ctx,
++                                           device_ctx->cuda_ctx,
++                                           device_ctx->stream,
++                                           (void * const *) planes,
++                                           frame->linesize,
++                                           frame->pts);
++        return ret < 0 ? AVERROR_EXTERNAL : 0;
++    }
++
++    if (frame->format != AV_PIX_FMT_YUV420P)
++        return AVERROR_EXTERNAL;
 +
 +    _nvframe.payload[0] = frame->data[0];
 +    _nvframe.payload[1] = frame->data[1];
@@ -459,6 +547,7 @@ Provenance and licenses:
 +
 +static const enum AVPixelFormat nvmpi_pix_fmts[] = {
 +    AV_PIX_FMT_YUV420P,
++    AV_PIX_FMT_CUDA,
 +    AV_PIX_FMT_NONE
 +};
 +

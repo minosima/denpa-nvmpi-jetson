@@ -504,7 +504,7 @@ index 755d69b..a63ab43 100644
     * NVIDIA の GPU のデバイスファイル (`nvidia0`・`nvidia1` …) を探すフォルダ。在れば NVENC を試す
     * (server/hwenc.ts)。ffmpeg は GPU をデバイスファイルではなく番号 (`-gpu N`) で受けるので、
 diff --git a/src/lib/server/encoder.ts b/src/lib/server/encoder.ts
-index c0ae625..039375f 100644
+index c0ae625..5cc539e 100644
 --- a/src/lib/server/encoder.ts
 +++ b/src/lib/server/encoder.ts
 @@ -67,7 +67,9 @@ import {
@@ -517,13 +517,15 @@ index c0ae625..039375f 100644
    judgeWindow,
    pickSmooth,
    UNMEASURED,
-@@ -131,6 +133,35 @@ export function deinterlace(smooth: boolean): string {
+@@ -131,6 +133,38 @@ export function deinterlace(smooth: boolean): string {
      : "bwdif=mode=send_frame:deint=interlaced";
  }
  
 +/**
 + * **Jetson (nvmpi) のときだけ、インタレ解除を GPU でやる出し方。**
-+ * コマを GPU へ上げて `yadif_cuda` で解除し、CPU へ戻す。出し方は `deinterlace` と
++ * コマを GPU へ上げて `yadif_cuda` で解除し、CPU へは戻さず GPU のまま
++ * エンコーダへ渡す (エンコーダ (libnvmpi) が自分の dmabuf のプールへ
++ * GPU で 1 回写して取り込む)。出し方は `deinterlace` と
 + * 揃える (滑らかなら 1 フィールドから 1 コマ、でなければ 1 コマから 1 コマ)。
 + * 画質は bwdif と実質同じで、CPU の時間は約 1/3 になる (Jetson Nano で実測。
 + * キットの手順書 02-gpu-enable.md「CUDA でインタレ解除」)。
@@ -535,11 +537,12 @@ index c0ae625..039375f 100644
 +  const deint = smooth
 +    ? "yadif_cuda=mode=send_field:deint=interlaced"
 +    : "yadif_cuda=mode=send_frame:deint=interlaced";
-+  // 大きさを変えるときは、CPU へ戻す前に GPU の `scale_cuda` で変える。渡すのは
++  // 大きさを変えるときも GPU の `scale_cuda` で変える (コマは GPU のまま
++  // エンコーダへ渡る)。渡すのは
 +  // `scale` と同じ書き方の大きさの指定 (`1280:720` や `w='…':h=720`) で、式の評価と
 +  // SAR の付け替えは `scale` と同じになる (ffmpeg の vf_scale_cuda.c で確かめた)
 +  const scale = scaleCuda === undefined ? "" : `,scale_cuda=${scaleCuda}`;
-+  return `format=yuv420p,hwupload_cuda,${deint}${scale},hwdownload,format=yuv420p`;
++  return `format=yuv420p,hwupload_cuda,${deint}${scale}`;
 +}
 +
 +/** CUDA のフィルタ (`deinterlaceCuda`) を使うプロセスに付けるデバイス初期化の引数 */
@@ -553,7 +556,7 @@ index c0ae625..039375f 100644
  /**
   * コマ数の実測 1 窓に待つ上限 (ms)。**ffmpeg が固まっても、エンコードの待ち行列を止めたままにしない。**
   * 1 窓は録画の 30 秒ぶん (BS でも約 90 MB) を読んでデコードするだけなので、低い優先度で CPU をライブに譲っても、
-@@ -150,18 +181,41 @@ async function measureWindow(
+@@ -150,18 +184,41 @@ async function measureWindow(
    } catch {
      return UNMEASURED;
    }
@@ -605,7 +608,7 @@ index c0ae625..039375f 100644
  }
  
  /**
-@@ -256,15 +310,30 @@ function videoArgs(
+@@ -256,15 +313,30 @@ function videoArgs(
     * (`HLG_TO_SDR`。ライブの `uhdVideoArgs` と同じ)。理由は docs/encode.md「4K の局の録画」
     */
    const hdr = uhd && codec === "av1";
@@ -613,8 +616,8 @@ index c0ae625..039375f 100644
 +  const cudaDeint = !uhd && hardware?.kind === "nvmpi";
 +  /*
 +   * 画素を正方形に直すとき (`scale` は `squarePixels` の `scale=W:H,setsar=1`) は、
-+   * CUDA でインタレ解除するなら大きさの変更も GPU の `scale_cuda` で CPU へ戻す前に済ませる。
-+   * `setsar=1` は CPU へ戻したあとに残すので、出す大きさと SAR は CPU の `scale` のときと変わらない。
++   * CUDA でインタレ解除するなら大きさの変更も GPU の `scale_cuda` で済ませる。
++   * `setsar=1` はコマの印の付け替えだけなので GPU のままでも付けられ、出す大きさと SAR は CPU の `scale` のときと変わらない。
 +   * 形が違う `scale` が渡されたときは、今までどおり CPU で変える
 +   */
 +  const square = scale?.match(/^scale=(\d+:\d+),setsar=1$/) ?? null;
@@ -638,7 +641,7 @@ index c0ae625..039375f 100644
       * (Rockchip MPP・NVENC・AMF・VideoToolbox・MediaCodec・V4L2 M2M は出す高さとコマ数でビットレートを決める)。
       * 使うかどうかは `hwChain` (起動時の試しのエンコードと設定)。**落ちたら次の方式か
       * ソフトウェアで再エンコードする** (runJob) ので、ここで保険はかけない
-@@ -276,7 +345,7 @@ function videoArgs(
+@@ -276,7 +348,7 @@ function videoArgs(
      return {
        filter: [...steps, ...hw.filter].join(","),
        encoder: hw.encoder,
@@ -750,7 +753,7 @@ index 6bf8d35..fd9ee69 100644
   * 窓の多数決で 60 コマにするか決める。**迷ったら 60 コマ**。60i が 24p 系 + 30p と同数以上、
   * または測れた窓が無ければ 60。本物の 60i を 30 コマに落とすと動きが崩れるが、逆は無駄が出るだけ
 diff --git a/src/lib/server/hwenc.ts b/src/lib/server/hwenc.ts
-index c548891..2e0f779 100644
+index c548891..6a1a53e 100644
 --- a/src/lib/server/hwenc.ts
 +++ b/src/lib/server/hwenc.ts
 @@ -36,6 +36,10 @@ import { run } from "./stream";
@@ -773,7 +776,7 @@ index c548891..2e0f779 100644
    /** NVENC でエンコードできたコーデック (`/dev/nvidia0` などのときだけ。Windows では `nvidia0`) */
    nvenc: HwCodec[];
    /** QSV でエンコードできたコーデック (Windows の `qsv0` などのときだけ) */
-@@ -287,6 +293,15 @@ function wayOf(device: HwDevice, kind: HwKind, codec: HwCodec): HwWay {
+@@ -287,6 +293,17 @@ function wayOf(device: HwDevice, kind: HwKind, codec: HwCodec): HwWay {
   * `/dev/mpp_service` を開く)。CPU で作ったフレームを nv12 で渡す。`-g 250` は x264 の既定の
   * キーフレームの間隔 (keyint 250) に合わせたもの。渡さないと libavcodec の既定の 12 コマになる
   *
@@ -782,21 +785,23 @@ index c548891..2e0f779 100644
 + * h264_nvmpi / hevc_nvmpi (FFmpeg 本家には無く、libnvmpi のエンコーダ) も画質での指定を持たず、
 + * レート制御は `-rc` の vbr / cbr だけ。MPP と同じ表のビットレートを **VBR** で渡す (`nvmpiRate`)。
 + * 上限 (`-maxrate`) は渡さない (組み込んだエンコーダは `rc_max_rate` を読まないので、渡しても効かない)。
-+ * デバイスは開かない (libnvmpi が自分で /dev/nvhost-msenc を開く)。**フレームは yuv420p で渡す**
-+ * (nvmpi のエンコーダが受けるのは yuv420p だけで、MPP・NVENC の nv12 では開けない)。`-g 250` は MPP と同じ。
++ * デバイスは開かない (libnvmpi が自分で /dev/nvhost-msenc を開く)。**フレームは yuv420p か、
++ * GPU の上にあるものは CUDA のまま渡す** (`format=yuv420p|cuda`。nvmpi のエンコーダが受けるのは
++ * その 2 つで、MPP・NVENC の nv12 では開けない。CUDA のまま渡すと、エンコーダが自分の
++ * dmabuf のプールへ GPU で 1 回写して取り込むので、CPU へのダウンロードが起きない)。`-g 250` は MPP と同じ。
 + * **画質と大きさは測っていない** (試しのエンコードが通り、放送に似せた素材をエンコードできるところまで見ている)
 + *
   * ## NVENC もビットレートで指定する
   *
   * NVENC は `-global_quality` (ICQ) を受けない (FFmpeg の nvenc.c が断る)。Rockchip MPP と同じ表のビットレートを
-@@ -384,6 +399,18 @@ export function hwArgs(
+@@ -384,6 +401,18 @@ export function hwArgs(
        ],
      };
    }
 +  if (way.kind === "nvmpi") {
 +    return {
 +      device: [],
-+      filter: ["format=yuv420p"],
++      filter: ["format=yuv420p|cuda"],
 +      encoder: [
 +        `${codec}_nvmpi`,
 +        ...nvmpiRate(hwBitrate(codec, picture)),
@@ -808,7 +813,7 @@ index c548891..2e0f779 100644
    if (way.kind === "nvenc") {
      return {
        device: [],
-@@ -630,6 +657,15 @@ function rkmppRate(bps: number): string[] {
+@@ -630,6 +659,15 @@ function rkmppRate(bps: number): string[] {
    ];
  }
  
@@ -824,7 +829,7 @@ index c548891..2e0f779 100644
  /**
   * NVENC と AMF のレート制御の引数。**VBR で、平均を表の値に寄せる** (MPP の VBR と違い、平均を目指す)。
   * `rc` は NVENC が `vbr`、AMF がピークを抑えた `vbr_peak`。
-@@ -929,6 +965,20 @@ export function liveHwArgs(
+@@ -929,6 +967,20 @@ export function liveHwArgs(
        ],
      };
    }
@@ -845,7 +850,7 @@ index c548891..2e0f779 100644
    if (way.kind === "qsv") {
      // 録画の遅くても画質を取る指定 (`-preset veryslow`) はやめ、速い段にして先積みを止める。ICQ は録画と同じ値
      const encoder = [
-@@ -1374,6 +1424,7 @@ function emptyDevice(path: string, label: string): HwDevice {
+@@ -1374,6 +1426,7 @@ function emptyDevice(path: string, label: string): HwDevice {
      label,
      vaapi: [],
      rkmpp: [],
@@ -853,7 +858,7 @@ index c548891..2e0f779 100644
      nvenc: [],
      qsv: [],
      amf: [],
-@@ -1391,6 +1442,9 @@ function emptyDevice(path: string, label: string): HwDevice {
+@@ -1391,6 +1444,9 @@ function emptyDevice(path: string, label: string): HwDevice {
  /** Rockchip MPP で試すコーデック。RK3588 は AV1 をエンコードできない (並びは HW_CODECS と同じ) */
  const RKMPP_CODECS = ["hevc", "h264"] as const;
  
@@ -863,7 +868,7 @@ index c548891..2e0f779 100644
  /** VideoToolbox で試すコーデック。VideoToolbox に AV1 のエンコーダは無い (並びは HW_CODECS と同じ) */
  const VIDEOTOOLBOX_CODECS = ["hevc", "h264"] as const;
  
-@@ -1601,6 +1655,20 @@ async function probeLinux(): Promise<HwDevice[]> {
+@@ -1601,6 +1657,20 @@ async function probeLinux(): Promise<HwDevice[]> {
      }
      devices.push(device);
    }
@@ -884,7 +889,7 @@ index c548891..2e0f779 100644
    /*
     * **V4L2 M2M は `/dev/video*` があるときだけ、H.264 と H.265 だけ試す。** 行は `v4l2m2m` の 1 つだけ
     * (どのデバイスを使うかは FFmpeg が選ぶ。Mac の `videotoolbox` と同じ持ち方)。
-@@ -1785,7 +1853,7 @@ function describe(devices: HwDevice[]): string {
+@@ -1785,7 +1855,7 @@ function describe(devices: HwDevice[]): string {
          .length === 0
          ? "MediaCodec のハードウェアのエンコーダが見つかりません。ソフトウェアでエンコードします"
          : "MediaCodec のハードウェアのエンコーダでエンコードできません。ソフトウェアでエンコードします";

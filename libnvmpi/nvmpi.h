@@ -30,7 +30,8 @@ typedef struct _NVENCPARAM{
 	unsigned int qmax;
 	unsigned int qmin;
 	unsigned int hw_preset_type;
-	
+	int pool_mode;
+
 } nvEncParam;
 
 typedef struct _NVPACKET{
@@ -93,7 +94,24 @@ extern "C" {
 	int nvmpi_decoder_close(nvmpictx* ctx);
 
 	nvmpictx* nvmpi_create_encoder(nvCodingType codingType,nvEncParam * param);
-		
+
+	/* Pool-based frame input for the encoder (the counterpart of the
+	 * decoder's ref mode). When pool_mode is set in nvEncParam, a pool
+	 * of pitch-linear dmabuf buffers is allocated before the encoder
+	 * is created and the input plane is set up with those buffers
+	 * (V4L2_MEMORY_DMABUF). nvmpi_encoder_put_frame_cuda then copies a
+	 * CUDA frame into a free pool slot with one pitch copy per plane
+	 * on the GPU and queues the slot; slots are recycled as the
+	 * encoder returns input buffers. cuda_ctx and cuda_stream are the
+	 * CUDA context and stream the frames belong to (the caller keeps
+	 * ownership; the context is only pushed for the copy). Returns 1
+	 * from nvmpi_encoder_pool_enabled when the encoder was created in
+	 * pool mode. Encoders created without pool_mode keep using
+	 * nvmpi_encoder_put_frame exactly as before. */
+	int nvmpi_encoder_pool_enabled(nvmpictx* ctx);
+
+	int nvmpi_encoder_put_frame_cuda(nvmpictx* ctx,void* cuda_ctx,void* cuda_stream,void* const planes[3],const int linesize[3],unsigned long timestamp);
+
 	int nvmpi_encoder_put_frame(nvmpictx* ctx,nvFrame* frame);
 
 	int nvmpi_encoder_get_packet(nvmpictx* ctx,nvPacket* packet);

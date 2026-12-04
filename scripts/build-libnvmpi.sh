@@ -52,7 +52,7 @@ fi
 
 STAGE="ref 版ソースの反映"
 KIT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-for f in nvmpi.h nvmpi_dec.cpp; do
+for f in nvmpi.h nvmpi_dec.cpp nvmpi_enc.cpp; do
   [ -f "$KIT_ROOT/libnvmpi/$f" ] || die "キットの libnvmpi/$f がありません。"
   cp -a "$KIT_ROOT/libnvmpi/$f" "$SRC/$f" || die "libnvmpi/$f の反映に失敗しました。"
 done
