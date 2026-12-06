@@ -4,8 +4,8 @@
 > 確認済みですが、長期間の安定運用の検証は続行中です。再現性についても、
 > まっさらな SD イメージからの通し検証はまだ行っていません。
 > 更新の手順とスクリプトは、2026-11-30 に本番の v2.63.0 → v2.68.0 更新と
-> v2.68.0 → v2.68.2 更新、2026-12-02 に v2.68.2 → v2.70.0 更新で
-> 確認済みです。初期インストールのスクリプトは未検証の参考です。
+> v2.68.0 → v2.68.2 更新、2026-12-02 に v2.68.2 → v2.70.0 更新、
+> 2026-12-06 に v2.70.0 → v2.71.0 更新で確認済みです。初期インストールのスクリプトは未検証の参考です。
 
 Jetson Nano（公式の JetPack SD イメージ）では、denpa はそのままではインストールできず、
 入った後も標準のイメージでは GPU エンコードが使えません。このキットは、その両方を
@@ -38,7 +38,7 @@ Jetson Nano（公式の JetPack SD イメージ）では、denpa はそのまま
 - `patches/ffmpeg-nvmpi.patch` — FFmpeg 9.1 に nvmpi エンコーダを足すパッチ（denpa の patches/ 機構に乗せる）
 - `patches/ffmpeg-ydif-cuda.patch` — FFmpeg 9.1 に、自前の CUDA フィルタ ydif_cuda（signalstats の YDIF と同じ値を GPU で計算する）を足すパッチ
 - `patches/ffmpeg-yadif-cuda.patch` — yadif_cuda がプログレッシブ印のフレームを素通りさせると下流の hwdownload とフレームの置き場が合わず落ちる問題の修正（02 の「yadif_cuda の素通りフレーム」）
-- `patches/denpa-nvmpi-app.patch` — denpa 本体へのパッチ一式（denpa v2.70.0 に対して16ファイル）。nvmpi の検出・選択、nvmpi のときの CUDA デインターレース（yadif_cuda。02 の「CUDA でインタレ解除」）、nvmpi のときの申告（codecs）、プレイヤーのコーデックを全部並べる変更と解像度の手動固定（端末ごとに覚える）、コマ数測定の CUDA 化（ydif_cuda。02 の「コマ数測定を CUDA で」）を足す。ライブのインタレ解除の切替（旧・設定 `liveDeint`）は付けていない。本家のインターフェースからの改変を最小にするためで、インタレ解除は GPU (yadif_cuda) で十分に高速に処理できるようになったので、切替は不要になった（2026-12-02 に削除）
+- `patches/denpa-nvmpi-app.patch` — denpa 本体へのパッチ一式（denpa v2.71.0 に対して16ファイル）。nvmpi の検出・選択、nvmpi のときの CUDA デインターレース（yadif_cuda。02 の「CUDA でインタレ解除」）、nvmpi のときの申告（codecs）、プレイヤーのコーデックを全部並べる変更と解像度の手動固定（端末ごとに覚える）、コマ数測定の CUDA 化（ydif_cuda。02 の「コマ数測定を CUDA で」）を足す。ライブのインタレ解除の切替（旧・設定 `liveDeint`）は付けていない。本家のインターフェースからの改変を最小にするためで、インタレ解除は GPU (yadif_cuda) で十分に高速に処理できるようになったので、切替は不要になった（2026-12-02 に削除）
 - `docker/Dockerfile.ffmpeg-nvmpi` — denpa の ffmpeg 段を Jetson 向けにしたもの（nvmpi に加えて CUDA (yadif_cuda) も有効化。ffnvcodec は 11.1.5.3 固定で、生成物は再配布不可）
 - `docker/Dockerfile.app-nvmpi` — denpa のアプリを組むもの（上流の deps・build 段の写し＋ app-files 一式の出力）
 - `docker/Dockerfile.denpa-nvmpi` — 公式イメージを土台に ffmpeg とアプリを差し替える派生イメージ
@@ -47,7 +47,7 @@ Jetson Nano（公式の JetPack SD イメージ）では、denpa はそのまま
 - `docker/compose.verify.yml` — 検証用スタック（ポート3001、本番と別ボリューム）
 - `scripts/install-denpa.sh` — 初期インストールの対話式スクリプト。開始時に必要な情報をまとめて聞き、再実行で続きから進む（Jetson Nano で実行）。未検証の参考
 - `scripts/build-libnvmpi.sh` — libnvmpi をホストでビルドして素材に組み込むスクリプト。install-denpa.sh の案内に従って実行する。未検証の参考
-- `scripts/update-denpa.sh` — denpa の版を上げる対話式スクリプト（Jetson Nano で実行）。2026-11-30 の v2.63.0 → v2.68.0・v2.68.0 → v2.68.2 更新と、2026-12-02 の v2.68.2 → v2.70.0 更新で確認済み。切り替え前の版の世代スナップショットとロールバック付き（03-update.md の「世代管理とロールバック」）
+- `scripts/update-denpa.sh` — denpa の版を上げる対話式スクリプト（Jetson Nano で実行）。2026-11-30 の v2.63.0 → v2.68.0・v2.68.0 → v2.68.2 更新と、2026-12-02 の v2.68.2 → v2.70.0 更新と、2026-12-06 の v2.70.0 → v2.71.0 更新で確認済み。切り替え前の版の世代スナップショットとロールバック付き（03-update.md の「世代管理とロールバック」）
 - `scripts/build-images.sh` — 版を指定して3イメージを作るスクリプト（Jetson Nano で実行）
 - `scripts/verify-ffmpeg-image.sh` — 作った ffmpeg をデバイス付きコンテナで確かめるスクリプト
 - `LICENSE` — AGPL-3.0 の全文（下の「ライセンス」参照）
@@ -94,10 +94,10 @@ Jetson Nano の `~/denpa-nvmpi/kit/` にこのフォルダごと置きます。�
 
 なお、このキットでビルドする FFmpeg は再配布できない構成（`--enable-nonfree`）を含むため、配布しているのはソース（パッチ）のみで、ビルド済みイメージは配布していません。
 
-## 現在の状態（2026-12-02）
+## 現在の状態（2026-12-06）
 
-- 本番の denpa は `denpa-nvmpi:2.70.0` で稼働中（2026-12-02 に v2.68.2 から版上げ）。
-  アプリは v2.70.0 のタグに本番差分（上のアプリパッチ）を当てたもの
+- 本番の denpa は `denpa-nvmpi:2.71.0` で稼働中（2026-12-06 に v2.70.0 から版上げ）。
+  アプリは v2.71.0 のタグに本番差分（上のアプリパッチ）を当てたもの
 - 確認済み: GPU での録画エンコード（H.264 / H.265）、GPU ライブ視聴
   （H.264 / H.265、字幕表示、デインターレースの 59.94 / 29.97 / 無しの
   いずれでも再生）、CUDA デインターレース（yadif_cuda）でのライブ視聴
