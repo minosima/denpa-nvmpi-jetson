@@ -79,6 +79,14 @@ struct nvmpictx{
 	NvBuffer* pool_bufs[MAX_BUFFERS];
 	unsigned int pool_pitch[3];
 	std::queue<int> * pool_free;
+	/* Per-slot EGL image and CUDA graphics resource for the pool
+	 * copy, created on the slot's first use and kept until
+	 * enc_pool_free: the pool fds never change, so creating and
+	 * registering them again for every frame is pure overhead.
+	 * No in-class initializers (see the pool note above);
+	 * nvmpi_create_encoder and enc_pool_alloc initialize these. */
+	EGLImageKHR pool_images[MAX_BUFFERS];
+	CUgraphicsResource pool_resources[MAX_BUFFERS];
 };
 
 /* CUDA / EGL entry points for the pool copy, loaded lazily with
@@ -194,6 +202,8 @@ static bool enc_pool_alloc(nvmpictx* ctx, int num){
 	for (int i = 0; i < MAX_BUFFERS; i++) {
 		ctx->pool_fds[i] = -1;
 		ctx->pool_bufs[i] = nullptr;
+		ctx->pool_images[i] = EGL_NO_IMAGE_KHR;
+		ctx->pool_resources[i] = nullptr;
 	}
 	for (int i = 0; i < num; i++) {
 		if (NvBufferCreateEx(&ctx->pool_fds[i], &cp) != 0) {
@@ -235,6 +245,31 @@ static bool enc_pool_alloc(nvmpictx* ctx, int num){
 }
 
 static void enc_pool_free(nvmpictx* ctx){
+	/* Release the per-slot EGL mappings kept for the pool copy
+	 * before the buffers go away. Unregistering needs the pool's
+	 * own CUDA context current; if the CUDA API never loaded,
+	 * nothing was ever cached. */
+	bool any_cached = false;
+	for (int i = 0; i < MAX_BUFFERS; i++)
+		if (ctx->pool_resources[i] || ctx->pool_images[i] != EGL_NO_IMAGE_KHR) { any_cached = true; break; }
+	if (any_cached && enc_cuda_api_load()) {
+		enc_cuda_api& a = g_enc_cuda;
+		if (a.pCuCtxPushCurrent(a.own_ctx) == CUDA_SUCCESS) {
+			for (int i = 0; i < MAX_BUFFERS; i++) {
+				if (ctx->pool_resources[i]) {
+					a.pCuGraphicsUnregisterResource(ctx->pool_resources[i]);
+					ctx->pool_resources[i] = nullptr;
+				}
+			}
+			a.pCuCtxPopCurrent(nullptr);
+		}
+		for (int i = 0; i < MAX_BUFFERS; i++) {
+			if (ctx->pool_images[i] != EGL_NO_IMAGE_KHR) {
+				NvDestroyEGLImage(a.display, ctx->pool_images[i]);
+				ctx->pool_images[i] = EGL_NO_IMAGE_KHR;
+			}
+		}
+	}
 	/* Safe on encoders that never allocated a pool: the arrays are
 	 * zero-initialized, so every entry is skipped. */
 	for (int i = 0; i < MAX_BUFFERS; i++) {
@@ -327,6 +362,10 @@ nvmpictx* nvmpi_create_encoder(nvCodingType codingType,nvEncParam * param){
 	memset(ctx->pool_bufs, 0, sizeof(ctx->pool_bufs));
 	memset(ctx->pool_pitch, 0, sizeof(ctx->pool_pitch));
 	ctx->pool_free = nullptr;
+	for (int i = 0; i < MAX_BUFFERS; i++) {
+		ctx->pool_images[i] = EGL_NO_IMAGE_KHR;
+		ctx->pool_resources[i] = nullptr;
+	}
 	ctx->index=0;
 	ctx->width=param->width;
 	ctx->height=param->height;
@@ -690,15 +729,23 @@ int nvmpi_encoder_put_frame_cuda(nvmpictx* ctx,void* cuda_ctx,void* cuda_stream,
 		goto fail;
 	pushed = true;
 
-	image = NvEGLImageFromFd(a.display, ctx->pool_fds[slot]);
+	image = ctx->pool_images[slot];
 	if (image == EGL_NO_IMAGE_KHR) {
-		std::cerr << "nvmpi: NvEGLImageFromFd failed" << std::endl;
-		goto fail;
+		image = NvEGLImageFromFd(a.display, ctx->pool_fds[slot]);
+		if (image == EGL_NO_IMAGE_KHR) {
+			std::cerr << "nvmpi: NvEGLImageFromFd failed" << std::endl;
+			goto fail;
+		}
+		ctx->pool_images[slot] = image;
 	}
 
-	if (a.pCuGraphicsEGLRegisterImage(&resource, image, CU_GRAPHICS_MAP_RESOURCE_FLAGS_NONE) != CUDA_SUCCESS) {
-		std::cerr << "nvmpi: cuGraphicsEGLRegisterImage failed" << std::endl;
-		goto fail;
+	resource = ctx->pool_resources[slot];
+	if (!resource) {
+		if (a.pCuGraphicsEGLRegisterImage(&resource, image, CU_GRAPHICS_MAP_RESOURCE_FLAGS_NONE) != CUDA_SUCCESS) {
+			std::cerr << "nvmpi: cuGraphicsEGLRegisterImage failed" << std::endl;
+			goto fail;
+		}
+		ctx->pool_resources[slot] = resource;
 	}
 
 	{
@@ -736,10 +783,8 @@ int nvmpi_encoder_put_frame_cuda(nvmpictx* ctx,void* cuda_ctx,void* cuda_stream,
 			goto fail;
 	}
 
-	a.pCuGraphicsUnregisterResource(resource);
-	resource = nullptr;
-	NvDestroyEGLImage(a.display, image);
-	image = EGL_NO_IMAGE_KHR;
+	/* The image and resource stay cached on the slot for the next
+	 * frame; enc_pool_free releases them. */
 	a.pCuCtxPopCurrent(nullptr);
 	pushed = false;
 
@@ -763,8 +808,8 @@ int nvmpi_encoder_put_frame_cuda(nvmpictx* ctx,void* cuda_ctx,void* cuda_stream,
 	return 0;
 
 fail:
-	if (resource) a.pCuGraphicsUnregisterResource(resource);
-	if (image != EGL_NO_IMAGE_KHR) NvDestroyEGLImage(a.display, image);
+	/* Anything already cached on the slot stays cached (it is
+	 * valid); enc_pool_free releases it. */
 	if (pushed) a.pCuCtxPopCurrent(nullptr);
 	ctx->pool_free->push(slot);
 	return -1;
