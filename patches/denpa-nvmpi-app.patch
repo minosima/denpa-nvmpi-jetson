@@ -1419,6 +1419,434 @@ index 1426888..9e41ee2 100644
              codec,
              raw,
              rung,
+diff --git a/src/lib/server/logo-own.ts b/src/lib/server/logo-own.ts
+index 6b0e5f8..b1b8896 100644
+--- a/src/lib/server/logo-own.ts
++++ b/src/lib/server/logo-own.ts
+@@ -26,6 +26,8 @@ import {
+ } from "@danything/arib/logo-scan";
+ 
+ import { config } from "./config";
++import { hwReady } from "./hwenc";
++import { learnSliced } from "./logo-slice";
+ import { recordingInput } from "./recording-io";
+ import { run } from "./stream";
+ 
+@@ -114,6 +116,15 @@ async function learn(
+   video: Video,
+   limits: Limits,
+ ): Promise<LogoModel | string> {
++  // Jetson (nvmpi) が使える組み立てでは、まず切り出しで覚える。全体読みは
++  // 600 枚のキーフレームのためだけにファイル全体を読むので、低速な機材では
++  // 何分もかかる。切り出し位置は `logo-slice` が時刻とバイト位置の対応から
++  // 決める。切り出しで覚えられなければ、今までどおり全体から覚える
++  const nvmpi = (await hwReady()).devices.some((d) => d.nvmpi.length > 0);
++  if (nvmpi) {
++    const sliced = await learnSliced(input, video, limits);
++    if (sliced) return sliced;
++  }
+   const reader = learnReader(video);
+   const result = await run(
+     [
+@@ -191,6 +202,14 @@ export async function openLogo(
+   let model = initial;
+   const opened = track(model, video);
+   if (typeof opened === "string") return opened;
++  /*
++   * **覚えたての型は、先に書いておく。** 書き込みは本来 `finish()` だが、
++   * エンコードが中止・失敗に終わると学習ごと捨てられ、低速な機材では
++   * 何分もの学習が毎回無駄になる。育った型は `finish()` が上書きする。
++   * 覚え直しの型はここでは書かない (持ち帰るかは `finish()` が前の型との
++   * 重なりで決める決まりのまま)
++   */
++  if (learnedNow) save(repo, model);
+   let first: Tracker = opened;
+ 
+   return {
+diff --git a/src/lib/server/logo-slice.test.ts b/src/lib/server/logo-slice.test.ts
+new file mode 100644
+index 0000000..2c47d71
+--- /dev/null
++++ b/src/lib/server/logo-slice.test.ts
+@@ -0,0 +1,116 @@
++import { describe, expect, test } from "bun:test";
++import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++
++import { buildIndex, planSlices } from "./logo-slice";
++
++/** PTS を PES の 5 バイトに詰める */
++function ptsBytes(pts: number): number[] {
++  return [
++    0x20 | (((pts >> 30) & 0x07) << 1) | 1,
++    (pts >> 22) & 0xff,
++    (((pts >> 15) & 0x7f) << 1) | 1,
++    (pts >> 7) & 0xff,
++    ((pts & 0x7f) << 1) | 1,
++  ];
++}
++
++/** 映像 PES の先頭だけを持つ TS パケット (188 バイト) */
++function videoPacket(pts: number): Buffer {
++  const pkt = Buffer.alloc(188, 0xff);
++  pkt[0] = 0x47;
++  pkt[1] = 0x40 | ((0x100 >> 8) & 0x1f); // PUSI + PID の上位
++  pkt[2] = 0x100 & 0xff;
++  pkt[3] = 0x10; // 中身のみ
++  pkt[4] = 0;
++  pkt[5] = 0;
++  pkt[6] = 1;
++  pkt[7] = 0xe0; // 映像ストリーム
++  pkt[8] = 0;
++  pkt[9] = 0;
++  pkt[10] = 0x80;
++  pkt[11] = 0x80; // PTS のみ
++  pkt[12] = 5;
++  ptsBytes(pts).forEach((b, i) => (pkt[13 + i] = b));
++  return pkt;
++}
++
++/** 1 MB あたり 5 秒ぶんの時刻が進む、単調な TS を作る */
++function syntheticTs(mb: number): string {
++  const dir = mkdtempSync(join(tmpdir(), "logo-slice-"));
++  const path = join(dir, "input.ts");
++  const packetsPerMb = Math.floor((1024 * 1024) / 188);
++  const chunks: Buffer[] = [];
++  let pts = 0;
++  for (let m = 0; m < mb; m++) {
++    for (let i = 0; i < packetsPerMb; i++) {
++      chunks.push(videoPacket(pts));
++      pts += Math.floor((90_000 * 5) / packetsPerMb);
++    }
++  }
++  writeFileSync(path, Buffer.concat(chunks));
++  return path;
++}
++
++describe("buildIndex", () => {
++  test("全体の対応と尺が取れる", () => {
++    const path = syntheticTs(24);
++    try {
++      const index = buildIndex(path);
++      expect(index).not.toBeNull();
++      const points = index as NonNullable<typeof index>;
++      expect(points.length).toBeGreaterThan(2);
++      expect(points[0]?.pts).toBe(0);
++      const span = points[points.length - 1]?.pts as number;
++      // 24 MB × 5 秒/MB = 120 秒。末尾の点は最後の刻み (約 8 MB) の
++      // 始点なので、尺は 80 秒ほどになる
++      expect(span).toBeGreaterThan(70);
++      expect(span).toBeLessThanOrEqual(120);
++      // 刻みごとに単調に増える
++      for (let i = 1; i < points.length; i++)
++        expect(points[i]?.pts).toBeGreaterThan(points[i - 1]?.pts as number);
++    } finally {
++      rmSync(join(path, ".."), { recursive: true, force: true });
++    }
++  });
++
++  test("短すぎるファイルは null", () => {
++    const path = syntheticTs(4);
++    try {
++      expect(buildIndex(path)).toBeNull();
++    } finally {
++      rmSync(join(path, ".."), { recursive: true, force: true });
++    }
++  });
++});
++
++describe("planSlices", () => {
++  const index = [
++    { offset: 0, pts: 0, rate: 0 },
++    { offset: 1_000_000, pts: 10, rate: 100_000 },
++    { offset: 2_000_000, pts: 20, rate: 100_000 },
++    { offset: 3_000_000, pts: 30, rate: 100_000 },
++  ];
++
++  test("各点が目標の手前を指し、量は率から決まる", () => {
++    const plans = planSlices(index, 3);
++    expect(plans.length).toBe(3);
++    // 尺 30 秒。点は 5・15・25 秒で、手前 1.5 秒を指す
++    expect(plans[0]?.offset).toBe(0);
++    expect(plans[1]?.offset).toBe(1_000_000);
++    expect(plans[2]?.offset).toBe(2_000_000);
++    // 先頭の点は率 0 の対応を指すので、既定の率 (2,000,000 B/s × 8 秒)
++    expect(plans[0]?.bytes).toBe(16_000_000);
++    // 100,000 B/s × 8 秒 = 800,000 → 下限の 6 MB に丸まる
++    expect(plans[1]?.bytes).toBe(6 * 1024 * 1024);
++  });
++
++  test("率が取れない点は既定の率で量を決める", () => {
++    const plans = planSlices(index, 30);
++    // 先頭の点は rate 0 の対応を指すことがある。量は下限以上になる
++    for (const plan of plans) {
++      if (plan) expect(plan.bytes).toBeGreaterThanOrEqual(6 * 1024 * 1024);
++    }
++  });
++});
+diff --git a/src/lib/server/logo-slice.ts b/src/lib/server/logo-slice.ts
+new file mode 100644
+index 0000000..d9bbd9f
+--- /dev/null
++++ b/src/lib/server/logo-slice.ts
+@@ -0,0 +1,256 @@
++/**
++ * 局ロゴの学習を、TS の時刻とバイト位置の対応から切り出して読む材料。
++ *
++ * 従来の覚え方 (`logo-own.learn` の全体読み) は、600 枚のキーフレームを
++ * 散らして拾うためだけに ffmpeg がファイル全体を読む。低速な機材では
++ * 何分もかかり、ジョブが途中で中止されると覚えたぶんもろとも捨てられる。
++ * ここではファイルの PTS を間引き読みして対応を作り、600 点の等間隔の
++ * 位置ごとに、その手前から少しだけ切り出して最初のキーフレームを取る。
++ * 読み方は `fps-index` の切り出しと同じで、貯め方と在り処の割り出しは
++ * `@danything/arib/logo-detect` のものをそのまま使う (材料の取り方だけ
++ * 変える)。切り出しで覚えられなければ、呼び出し側が全体読みに落とす。
++ *
++ * **映像 PES の PTS だけを見る** (`fps-index` と同じ理由)。
++ */
++import { closeSync, openSync, readSync, statSync } from "node:fs";
++
++import {
++  addFrame,
++  bandHeight,
++  cropOrientation,
++  emptyOrientation,
++  findArea,
++  type LogoModel,
++} from "@danything/arib/logo-detect";
++import { cropFilter, type Video } from "@danything/arib/logo-scan";
++
++import { config } from "./config";
++import { firstVideoPts, removeSlice, writeSlice } from "./fps-index";
++import { run } from "./stream";
++
++/** 覚えるコマの数。全体読み (`logo-scan` の `LEARN_FRAMES`) と同じにする */
++const LEARN_POINTS = 600;
++/** これだけ取れなければ、切り出しでは覚え切れないとみなして落とす */
++const MIN_FRAMES = 300;
++/** 切り出しの始点を目標より手前に置く余白 (秒) */
++const MARGIN = 1.5;
++/** 切り出す長さ (秒)。キーフレームは 1 秒前後の間隔で来るので十分に含む */
++const SLICE_SECONDS = 8;
++/** 同時に走らせる切り出しの数 */
++const CONCURRENCY = 3;
++/** 切り出し 1 回ぶんの時間切れ (ms) */
++const EXTRACT_TIMEOUT = 30_000;
++
++/** PTS は 33 ビット・90 kHz */
++const PTS_MOD = 2 ** 33;
++const PTS_HZ = 90_000;
++/** 間引き読みの刻み (バイト)。`fps-index` と同じ */
++const SAMPLE_STEP = 188 * 44_620;
++/** 1 回の間引き読みで読む量 (バイト) */
++const SAMPLE_CHUNK = 512 * 1024;
++
++/** 対応の 1 点。`pts` はファイル先頭を 0 とした秒 */
++interface IndexPoint {
++  offset: number;
++  pts: number;
++  /** その付近のビットレート (バイト/秒)。切り出す量を決める材料 */
++  rate: number;
++}
++
++/**
++ * ファイル全体を間引き読みして、時刻とバイト位置の対応を作る。
++ * 作れなければ `null`
++ */
++export function buildIndex(path: string): IndexPoint[] | null {
++  const fd = openSync(path, "r");
++  try {
++    const size = statSync(path).size;
++    if (size < SAMPLE_STEP * 2) return null;
++    const buf = Buffer.alloc(SAMPLE_CHUNK);
++    const points: IndexPoint[] = [];
++    let startRaw: number | null = null;
++    let unwrap = 0;
++    let prevRaw: number | null = null;
++    let prev: IndexPoint | null = null;
++    for (let off = 0; off < size; off += SAMPLE_STEP) {
++      const n = readSync(fd, buf, 0, buf.length, off);
++      const raw = firstVideoPts(buf.subarray(0, n));
++      if (raw === null) continue;
++      if (startRaw === null) startRaw = raw;
++      if (prevRaw !== null && raw < prevRaw - PTS_MOD / 2) unwrap += PTS_MOD;
++      if (prevRaw !== null && raw > prevRaw + PTS_MOD / 2) unwrap -= PTS_MOD;
++      prevRaw = raw;
++      const rel = (raw + unwrap - (startRaw as number)) / PTS_HZ;
++      const rate =
++        prev && rel > prev.pts ? (off - prev.offset) / (rel - prev.pts) : 0;
++      const point: IndexPoint = { offset: off, pts: rel, rate };
++      points.push(point);
++      prev = point;
++    }
++    if (points.length < 2) return null;
++    const span = (points[points.length - 1] as IndexPoint).pts;
++    return span > 0 ? points : null;
++  } finally {
++    closeSync(fd);
++  }
++}
++
++/** 切り出し 1 点ぶんの計画。指せなければ `null` */
++export interface SlicePlan {
++  offset: number;
++  bytes: number;
++}
++
++/**
++ * 等間隔の `count` 点について、目標の `MARGIN` 秒手前を指す切り出しを
++ * 計画する。対応の点が手前に無ければ、その点は `null` (飛ばす)
++ */
++export function planSlices(
++  index: IndexPoint[],
++  count: number,
++): (SlicePlan | null)[] {
++  const span = (index[index.length - 1] as IndexPoint).pts;
++  const plans: (SlicePlan | null)[] = [];
++  for (let k = 0; k < count; k++) {
++    const t = ((k + 0.5) * span) / count;
++    let chosen: IndexPoint | null = null;
++    for (const point of index) {
++      if (point.pts <= t - MARGIN) chosen = point;
++      else break;
++    }
++    if (!chosen) {
++      plans.push(null);
++      continue;
++    }
++    const rate = chosen.rate > 0 ? chosen.rate : 2_000_000;
++    const bytes = Math.floor(
++      Math.min(
++        24 * 1024 * 1024,
++        Math.max(6 * 1024 * 1024, rate * SLICE_SECONDS),
++      ),
++    );
++    plans.push({ offset: chosen.offset, bytes });
++  }
++  return plans;
++}
++
++/**
++ * 切り出しから最初のキーフレームの帯 (上下 1/5) を 1 枚取り出す。
++ * 取れなければ `null`
++ */
++async function extractFrame(
++  input: string,
++  plan: SlicePlan,
++  tag: number,
++  filter: string,
++  frameSize: number,
++  limits: { signal?: AbortSignal | undefined; timeoutMs: number },
++): Promise<Buffer | null> {
++  const dest = `${input}.logoslice-${process.pid}-${tag}`;
++  try {
++    if (writeSlice(input, plan.offset, plan.bytes, dest) <= 0) return null;
++    const chunks: Buffer[] = [];
++    const result = await run(
++      [
++        config.ffmpeg,
++        "-v",
++        "error",
++        "-skip_frame",
++        "nokey",
++        "-i",
++        dest,
++        "-an",
++        "-sn",
++        "-dn",
++        "-vf",
++        filter,
++        "-frames:v",
++        "1",
++        "-f",
++        "rawvideo",
++        "pipe:1",
++      ],
++      {
++        signal: limits.signal,
++        timeoutMs: Math.min(EXTRACT_TIMEOUT, limits.timeoutMs),
++        // 学習は CM 検出の一部なので、ライブに CPU を譲る (全体読みと同じ)
++        lowPriority: true,
++        stderr: true,
++        onStdout: (chunk) => chunks.push(Buffer.from(chunk)),
++      },
++    );
++    if (result.code !== 0) return null;
++    const frame = Buffer.concat(chunks);
++    return frame.length >= frameSize
++      ? frame.subarray(0, frameSize)
++      : null;
++  } catch {
++    return null;
++  } finally {
++    removeSlice(dest);
++  }
++}
++
++/**
++ * 切り出しで覚える。覚えられなければ `null` (呼び出し側が全体読みに落とす)。
++ * 貯め方と在り処の割り出しは全体読み (`learnReader.result`) と同じ手順
++ */
++export async function learnSliced(
++  input: string,
++  video: Video,
++  limits: { signal?: AbortSignal | undefined; timeoutMs: number },
++): Promise<LogoModel | null> {
++  if (limits.signal?.aborted) return null;
++  let index: IndexPoint[] | null = null;
++  try {
++    index = buildIndex(input);
++  } catch {
++    return null;
++  }
++  if (!index) return null;
++
++  const { width, height } = video;
++  const band = bandHeight(height);
++  const filter =
++    `split[a][b];[a]${cropFilter({ x: 0, y: 0, width, height: band }, video)}[t];` +
++    `[b]${cropFilter({ x: 0, y: height - band, width, height: band }, video)}[u];` +
++    `[t][u]vstack,format=gray`;
++  const frameSize = width * band * 2;
++  const top = emptyOrientation(width, band);
++  const bottom = emptyOrientation(width, band);
++  const plans = planSlices(index, LEARN_POINTS);
++  let frames = 0;
++  const pending = new Map<number, Promise<Buffer | null>>();
++  for (let k = 0; k < plans.length; k++) {
++    const plan = plans[k] as SlicePlan | null;
++    pending.set(
++      k,
++      plan
++        ? extractFrame(input, plan, k, filter, frameSize, limits)
++        : Promise.resolve(null),
++    );
++    if (pending.size >= CONCURRENCY || k === plans.length - 1) {
++      for (const [tag, promise] of [...pending.entries()].sort(
++        (a, b) => a[0] - b[0],
++      )) {
++        const frame = await promise;
++        if (frame) {
++          addFrame(top, frame, 0, width);
++          addFrame(bottom, frame, width * band, width);
++          frames++;
++        }
++        pending.delete(tag);
++      }
++      if (limits.signal?.aborted) return null;
++    }
++  }
++  if (frames < MIN_FRAMES) return null;
++  const rect = findArea({ top, bottom }, width, height);
++  if (rect === null) return null;
++  const inTop = rect.y + rect.height <= band;
++  const orientation = cropOrientation(inTop ? top : bottom, {
++    ...rect,
++    y: inTop ? rect.y : rect.y - (height - band),
++  });
++  return { frameWidth: width, frameHeight: height, rect, orientation };
++}
 diff --git a/src/lib/server/viewing.ts b/src/lib/server/viewing.ts
 index e845700..6c2a2e3 100644
 --- a/src/lib/server/viewing.ts
