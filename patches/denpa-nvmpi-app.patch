@@ -499,10 +499,10 @@ index 7b19f72..a02734c 100644
     * NVIDIA の GPU のデバイスファイル (`nvidia0`・`nvidia1` …) を探すフォルダ。在れば NVENC を試す
     * (server/hwenc.ts)。ffmpeg は GPU をデバイスファイルではなく番号 (`-gpu N`) で受けるので、
 diff --git a/src/lib/server/encoder.ts b/src/lib/server/encoder.ts
-index bfc0649..93399cc 100644
+index bfc0649..9cc0ec7 100644
 --- a/src/lib/server/encoder.ts
 +++ b/src/lib/server/encoder.ts
-@@ -102,7 +102,9 @@ import {
+@@ -102,12 +102,15 @@ import {
    FPS_POINTS,
    FPS_WINDOW,
    fpsArgs,
@@ -512,7 +512,13 @@ index bfc0649..93399cc 100644
    judgeWindow,
    pickSmooth,
    UNMEASURED,
-@@ -178,6 +180,38 @@ export function deinterlace(smooth: boolean): string {
+   windowLabel,
+ } from "./fps";
++import { locateSlice, removeSlice, writeSlice } from "./fps-index";
+ import { fileSize, pruneEmptyDirs, removeIfExists, scratchBase } from "./fsx";
+ import {
+   hwArgs,
+@@ -178,6 +181,38 @@ export function deinterlace(smooth: boolean): string {
      : "bwdif=mode=send_frame:deint=interlaced";
  }
  
@@ -551,7 +557,7 @@ index bfc0649..93399cc 100644
  /**
   * コマ数の実測 1 窓に待つ上限 (ms)。**ffmpeg が固まっても、エンコードの待ち行列を止めたままにしない。**
   * 1 窓は録画の 30 秒ぶん (BS でも約 90 MB) を読んでデコードするだけなので、低い優先度で CPU をライブに譲っても、
-@@ -197,18 +231,41 @@ async function measureWindow(
+@@ -197,18 +232,90 @@ async function measureWindow(
    } catch {
      return UNMEASURED;
    }
@@ -560,10 +566,59 @@ index bfc0649..93399cc 100644
 +  // フィルタが無い・失敗したら、従来の CPU の測り方に落とす
 +  const nvmpi = (await hwReady()).devices.some((d) => d.nvmpi.length > 0);
 +  if (nvmpi) {
++    // まず切り出しで測る。ffmpeg の入力シークは長い TS で着地が大きく
++    // 外れることがあり (実測 60 窓中 5 窓)、外れると目的の位置まで
++    // デコードしながら進んで窓の上限まで止まる。切り出し位置は
++    // `fps-index` が時刻とバイト位置の対応から決めるので外れない。
++    // 切り出しで測れなければ、今までどおりの CUDA の測り方に落とす
++    const sliced = await runFpsMeasureSliced(input, at, signal);
++    if (sliced !== UNMEASURED) return sliced;
 +    const cuda = await runFpsMeasure(input, at, signal, true);
 +    if (cuda !== UNMEASURED) return cuda;
 +  }
 +  return runFpsMeasure(input, at, signal, false);
++}
++
++/** 切り出しの手前に置く余白 (秒)。切り出し位置の粒度とキーフレームの間隔を見込む */
++const FPS_SLICE_MARGIN = 12;
++
++/**
++ * 1 窓ぶんを、目標の手前から切り出したファイルで測る (`measureWindow`
++ * の切り出し経路)。切り出し位置の特定・書き出しに失敗したら「測れない」
++ */
++async function runFpsMeasureSliced(
++  input: string,
++  at: number,
++  signal: AbortSignal,
++): Promise<FpsWindow> {
++  let point: ReturnType<typeof locateSlice> = null;
++  try {
++    point = locateSlice(input, at, FPS_SLICE_MARGIN);
++  } catch {
++    return UNMEASURED;
++  }
++  if (!point) return UNMEASURED;
++  // 切り出す量は、その付近のビットレートから余白+窓+ゆとりぶん。
++  // 率が取れなかったときは大きめの固定量にする
++  const seconds = FPS_SLICE_MARGIN + FPS_WINDOW + 15;
++  const bytes =
++    point.rate > 0
++      ? Math.min(256 * 1024 * 1024, Math.max(48 * 1024 * 1024, point.rate * seconds * 1.25))
++      : 128 * 1024 * 1024;
++  const dest = `${input}.fpsslice-${process.pid}-${Math.round(at)}`;
++  try {
++    if (writeSlice(input, point.offset, bytes, dest) <= 0) return UNMEASURED;
++    // 切り出しの中での位置合わせは、通常の窓と同じ入力シークに任せる。
++    // 切り出しが小さいので、ここで外れても先行デコードは切り出しの
++    // 長さぶん (数秒) で済む。1 秒手前を狙う (キーフレーム単位の
++    // ずれで窓が後ろにずれないように)
++    const seek = Math.max(0, at - point.pts - 1);
++    return await runFpsMeasure(dest, seek, signal, true);
++  } catch {
++    return UNMEASURED;
++  } finally {
++    removeSlice(dest);
++  }
 +}
 +
 +/** 1 窓ぶん ffmpeg を動かして測る (`measureWindow` の実体。cuda なら `ydif_cuda` で測る) */
@@ -603,7 +658,7 @@ index bfc0649..93399cc 100644
  }
  
  /**
-@@ -330,15 +387,30 @@ export function videoArgs(
+@@ -330,15 +437,30 @@ export function videoArgs(
     * (`HLG_TO_SDR`。ライブの `uhdVideoArgs` と同じ)。理由は docs/encode.md「4K の局の録画」
     */
    const hdr = uhd && codec === "av1";
@@ -636,7 +691,7 @@ index bfc0649..93399cc 100644
       * (Rockchip MPP・NVENC・AMF・VideoToolbox・MediaCodec・V4L2 M2M は出す高さとコマ数でビットレートを決める)。
       * 使うかどうかは `encode-choice.recordWays` (起動時の試しのエンコード・設定・測った結果)。**落ちたら次の方式か
       * ソフトウェアで再エンコードする** (runJob) ので、ここで保険はかけない
-@@ -350,7 +422,7 @@ export function videoArgs(
+@@ -350,7 +472,7 @@ export function videoArgs(
      return {
        filter: [...steps, ...hw.filter].join(","),
        encoder: hw.encoder,
@@ -645,6 +700,312 @@ index bfc0649..93399cc 100644
      };
    }
    /*
+diff --git a/src/lib/server/fps-index.test.ts b/src/lib/server/fps-index.test.ts
+new file mode 100644
+index 0000000..eae8475
+--- /dev/null
++++ b/src/lib/server/fps-index.test.ts
+@@ -0,0 +1,109 @@
++import { describe, expect, test } from "bun:test";
++import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++
++import { firstVideoPts, locateSlice, writeSlice } from "./fps-index";
++
++/** PTS を PES の 5 バイトに詰める */
++function ptsBytes(pts: number): number[] {
++  return [
++    0x20 | (((pts >> 30) & 0x07) << 1) | 1,
++    (pts >> 22) & 0xff,
++    (((pts >> 15) & 0x7f) << 1) | 1,
++    (pts >> 7) & 0xff,
++    ((pts & 0x7f) << 1) | 1,
++  ];
++}
++
++/** 映像 PES の先頭だけを持つ TS パケット (188 バイト) */
++function videoPacket(pts: number): Buffer {
++  const pkt = Buffer.alloc(188, 0xff);
++  pkt[0] = 0x47;
++  pkt[1] = 0x40 | ((0x100 >> 8) & 0x1f); // PUSI + PID の上位
++  pkt[2] = 0x100 & 0xff;
++  pkt[3] = 0x10; // 中身のみ
++  pkt[4] = 0;
++  pkt[5] = 0;
++  pkt[6] = 1;
++  pkt[7] = 0xe0; // 映像ストリーム
++  pkt[8] = 0;
++  pkt[9] = 0;
++  pkt[10] = 0x80;
++  pkt[11] = 0x80; // PTS のみ
++  pkt[12] = 5;
++  ptsBytes(pts).forEach((b, i) => (pkt[13 + i] = b));
++  return pkt;
++}
++
++describe("firstVideoPts", () => {
++  test("映像 PES の PTS を読む", () => {
++    const buf = Buffer.concat([videoPacket(90_000 * 42), videoPacket(1)]);
++    expect(firstVideoPts(buf)).toBe(90_000 * 42);
++  });
++
++  test("映像 PES が無ければ null", () => {
++    expect(firstVideoPts(Buffer.alloc(188 * 4, 0xff))).toBeNull();
++  });
++});
++
++/** 1 MB あたり 5 秒ぶんの時刻が進む、単調な TS を作る */
++function syntheticTs(mb: number): string {
++  const dir = mkdtempSync(join(tmpdir(), "fps-index-"));
++  const path = join(dir, "input.ts");
++  const packetsPerMb = Math.floor((1024 * 1024) / 188);
++  const chunks: Buffer[] = [];
++  let pts = 0;
++  for (let m = 0; m < mb; m++) {
++    for (let i = 0; i < packetsPerMb; i++) {
++      chunks.push(videoPacket(pts));
++      pts += Math.floor((90_000 * 5) / packetsPerMb);
++    }
++  }
++  writeFileSync(path, Buffer.concat(chunks));
++  return path;
++}
++
++describe("locateSlice", () => {
++  test("目標の余白ぶん手前を指す", () => {
++    const path = syntheticTs(48); // 48 MB = 240 秒
++    try {
++      const point = locateSlice(path, 100, 12);
++      expect(point).not.toBeNull();
++      // 88 秒以下で、刻み (8 MB = 40 秒) 1 つぶんより手前には行かない
++      expect(point?.pts).toBeLessThanOrEqual(88);
++      expect(point?.pts).toBeGreaterThan(88 - 40);
++      expect((point?.offset ?? 0) % 188).toBe(0);
++      expect(point?.rate).toBeGreaterThan(0);
++    } finally {
++      rmSync(join(path, ".."), { recursive: true, force: true });
++    }
++  });
++
++  test("短すぎるファイルは null", () => {
++    const path = syntheticTs(4);
++    try {
++      expect(locateSlice(path, 10, 12)).toBeNull();
++    } finally {
++      rmSync(join(path, ".."), { recursive: true, force: true });
++    }
++  });
++});
++
++describe("writeSlice", () => {
++  test("指定の範囲を書き出す", () => {
++    const dir = mkdtempSync(join(tmpdir(), "fps-index-"));
++    const src = join(dir, "src.bin");
++    const dest = join(dir, "dest.bin");
++    const data = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 251));
++    writeFileSync(src, data);
++    try {
++      expect(writeSlice(src, 100, 500, dest)).toBe(500);
++      expect(readFileSync(dest)).toEqual(data.subarray(100, 600));
++      // バイト数が小数のときは切り捨てる (ビットレートからの計算が小数を返す)
++      expect(writeSlice(src, 0, 100.9, dest)).toBe(100);
++    } finally {
++      rmSync(dir, { recursive: true, force: true });
++    }
++  });
++});
+diff --git a/src/lib/server/fps-index.ts b/src/lib/server/fps-index.ts
+new file mode 100644
+index 0000000..65ae55c
+--- /dev/null
++++ b/src/lib/server/fps-index.ts
+@@ -0,0 +1,185 @@
++/**
++ * コマ数実測の窓を、TS の時刻とバイト位置の対応から読むための材料。
++ *
++ * ffmpeg の入力シーク (`-ss` を `-i` の前に置く) は、TS に索引が無いので
++ * ファイル内のタイムスタンプを頼りに探す。長い録画では着地が大きく外れて、
++ * 目的の位置までデコードしながら進むことがある (Jetson Nano の実測では
++ * 60 窓中 5 窓。約 900 秒ぶんデコードしても到達しない例があった)。
++ * ここでは窓の推定位置の前後を間引き読みして対応を作り、目標の少し
++ * 手前のバイト位置を正確に指す。読み方そのものは `encoder.measureWindow`
++ * が決める。
++ *
++ * **映像 PES の PTS だけを見る。** 音声やデータ放送の時刻は放送局の
++ * 時計の都合で映像とずれることがあるので、対応の材料にしない
++ */
++import {
++  closeSync,
++  openSync,
++  readSync,
++  statSync,
++  unlinkSync,
++  writeSync,
++} from "node:fs";
++
++/** PTS は 33 ビット・90 kHz */
++const PTS_MOD = 2 ** 33;
++const PTS_HZ = 90_000;
++
++/** 間引き読みの刻み (バイト)。TS パケット (188) の倍数にして、切り出し位置がパケット境界に合うようにする */
++const SAMPLE_STEP = 188 * 44_620;
++/** 1 回の間引き読みで読む量 (バイト)。映像 PES の先頭が入ればよい */
++const SAMPLE_CHUNK = 512 * 1024;
++/** 推定位置の前後どれだけを探すか (バイト) */
++const SEARCH_RANGE = 384 * 1024 * 1024;
++
++/**
++ * `buf` の中から、最初の映像 PES の PTS (生の 33 ビット値) を返す。
++ * 見つからなければ `null`
++ */
++export function firstVideoPts(buf: Buffer): number | null {
++  for (let off = 0; off + 188 <= buf.length; off += 188) {
++    if (buf[off] !== 0x47) {
++      const next = buf.indexOf(0x47, off + 1);
++      if (next < 0) return null;
++      off = next - 188;
++      continue;
++    }
++    if (!((buf[off + 1] as number) & 0x40)) continue; // PES の先頭だけ
++    const afc = ((buf[off + 3] as number) >> 4) & 0x3;
++    if (afc === 2) continue; // 適応フィールドのみで中身が無い
++    let p = off + 4;
++    if (afc === 3) p += 1 + (buf[p] as number); // 適応フィールドを飛ばす
++    if (p + 14 > off + 188) continue;
++    if (buf[p] !== 0 || buf[p + 1] !== 0 || buf[p + 2] !== 1) continue;
++    const sid = buf[p + 3] as number;
++    if (sid < 0xe0 || sid > 0xef) continue; // 映像ストリームだけ
++    if (((buf[p + 7] as number) & 0xc0) !== 0x80) continue; // PTS のみ付き
++    const b = (i: number) => buf[p + i] as number;
++    return (
++      ((b(9) >> 1) & 0x07) * 2 ** 30 +
++      (b(10) as number) * 2 ** 22 +
++      ((b(11) >> 1) & 0x7f) * 2 ** 15 +
++      (b(12) as number) * 2 ** 7 +
++      ((b(13) >> 1) & 0x7f)
++    );
++  }
++  return null;
++}
++
++/** ファイルの `offset` から `chunk` バイト読んで、最初の映像 PTS を返す */
++function ptsAt(fd: number, offset: number, chunk: number): number | null {
++  const buf = Buffer.alloc(chunk);
++  const n = readSync(fd, buf, 0, chunk, offset);
++  return firstVideoPts(buf.subarray(0, n));
++}
++
++/** 窓の切り出し位置。`pts` はファイル先頭を 0 とした秒 */
++export interface SlicePoint {
++  /** 切り出しを始めるバイト位置 (TS パケット境界) */
++  offset: number;
++  /** その位置の時刻 (秒) */
++  pts: number;
++  /** その付近のビットレート (バイト/秒)。切り出す量を決める材料 */
++  rate: number;
++}
++
++/**
++ * 時刻 `at` (秒) の `margin` 秒手前にあたるバイト位置を探す。
++ * ファイル自身の PTS の広がりから尺を出すので、ffprobe の尺は要らない。
++ * 探せなければ `null` (時刻が読めない・短すぎる TS)
++ */
++export function locateSlice(
++  path: string,
++  at: number,
++  margin: number,
++): SlicePoint | null {
++  const fd = openSync(path, "r");
++  try {
++    const size = statSync(path).size;
++    if (size < SAMPLE_STEP * 2) return null;
++    const startRaw = ptsAt(fd, 0, 1024 * 1024);
++    if (startRaw === null) return null;
++    // 末尾の時刻から尺を出す。末尾ちょうどは PES の途中のことがあるので少し前から
++    let endRaw: number | null = null;
++    for (
++      let back = SAMPLE_CHUNK;
++      back < 64 * 1024 * 1024 && endRaw === null;
++      back *= 4
++    )
++      endRaw = ptsAt(fd, Math.max(0, size - back), back);
++    if (endRaw === null) return null;
++    let span = (endRaw - startRaw) / PTS_HZ;
++    if (span < 0) span += PTS_MOD / PTS_HZ; // 33 ビットの回り込み
++    if (!(span > 0)) return null;
++
++    const est = Math.floor(((size * at) / span) / 188) * 188;
++    const from = Math.max(0, est - SEARCH_RANGE);
++    const to = Math.min(size, est + SEARCH_RANGE);
++    let unwrap = 0;
++    let prevRaw: number | null = null;
++    let prev: SlicePoint | null = null;
++    let best: SlicePoint | null = null;
++    for (let off = from; off < to; off += SAMPLE_STEP) {
++      const raw = ptsAt(fd, off, SAMPLE_CHUNK);
++      if (raw === null) continue;
++      if (prevRaw !== null && raw < prevRaw - PTS_MOD / 2) unwrap += PTS_MOD;
++      if (prevRaw !== null && raw > prevRaw + PTS_MOD / 2) unwrap -= PTS_MOD;
++      prevRaw = raw;
++      const rel = (raw + unwrap - startRaw) / PTS_HZ;
++      const rate =
++        prev && rel > prev.pts
++          ? (off - prev.offset) / (rel - prev.pts)
++          : 0;
++      const point: SlicePoint = { offset: off, pts: rel, rate };
++      if (rel <= at - margin) best = point;
++      else if (best) {
++        // 目標を過ぎた。直前の点が切り出し位置。その付近の
++        // ビットレートは 2 点の間から出す
++        if (best.rate <= 0 && rate > 0) best = { ...best, rate };
++        return best;
++      }
++      prev = point;
++    }
++    return best;
++  } finally {
++    closeSync(fd);
++  }
++}
++
++/**
++ * `path` の `offset` から `bytes` バイトを `dest` に書き出す。
++ * 書き出したバイト数を返す
++ */
++export function writeSlice(
++  path: string,
++  offset: number,
++  bytes: number,
++  dest: string,
++): number {
++  const src = openSync(path, "r");
++  const out = openSync(dest, "w");
++  try {
++    const buf = Buffer.alloc(4 * 1024 * 1024);
++    const total = Math.floor(bytes);
++    let done = 0;
++    while (done < total) {
++      const n = readSync(src, buf, 0, Math.min(buf.length, total - done), offset + done);
++      if (n <= 0) break;
++      writeSync(out, buf, 0, n);
++      done += n;
++    }
++    return done;
++  } finally {
++    closeSync(src);
++    closeSync(out);
++  }
++}
++
++/** 切り出しの一時ファイルを消す。無くても失敗にしない */
++export function removeSlice(dest: string): void {
++  try {
++    unlinkSync(dest);
++  } catch {
++    // 既に無いだけ
++  }
++}
 diff --git a/src/lib/server/fps.ts b/src/lib/server/fps.ts
 index 6bf8d35..fd9ee69 100644
 --- a/src/lib/server/fps.ts
