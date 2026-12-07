@@ -1,0 +1,515 @@
+diff --git a/libavfilter/vf_hwupload_cuda.c b/libavfilter/vf_hwupload_cuda.c
+index 1478b02..1f15cf6 100644
+--- a/libavfilter/vf_hwupload_cuda.c
++++ b/libavfilter/vf_hwupload_cuda.c
+@@ -16,11 +16,18 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
++#include <dlfcn.h>
++#include <pthread.h>
++
+ #include "libavutil/buffer.h"
+ #include "libavutil/hwcontext.h"
++#include "libavutil/hwcontext_cuda_internal.h"
+ #include "libavutil/log.h"
++#include "libavutil/mem.h"
+ #include "libavutil/opt.h"
+ 
++#include "libavcodec/nvmpi_frame.h"
++
+ #include "avfilter.h"
+ #include "filters.h"
+ #include "formats.h"
+@@ -32,6 +39,80 @@ enum {
+     CUDAUPLOAD_FMT_NB,
+ };
+ 
++/* ------------------------------------------------------------------ */
++/* Zero-copy upload for nvmpi reference-mode frames (kit addition).
++ *
++ * A frame from the nvmpi decoder in reference mode carries the
++ * dmabuf fd of its decoder pool buffer in buf[1] (NvmpiFrameInfo,
++ * libavcodec/nvmpi_frame.h). Instead of copying the pixels to a
++ * CUDA frame, the buffer is mapped once as an EGLImage and the
++ * CUDA pointers of that mapping become the output frame; the
++ * output frame's buffer keeps the registration, the image and a
++ * reference to the input frame's buf[0] (which pins the pool
++ * slot) and releases all three when the frame dies.
++ *
++ * Everything platform-specific is resolved with dlsym (the same
++ * pattern libnvmpi itself uses for its encoder pool), so this
++ * filter needs no extra link dependencies; on any failure the
++ * caller falls back to the ordinary copy. The CUeglFrame layout
++ * below is copied from the platform's CUDA 10.2 cudaEGL.h. */
++
++#define NVMPI_EGL_MAX_PLANES 3
++#define NVMPI_EGL_FRAME_TYPE_PITCH 1
++#define NVMPI_MAP_READ_ONLY 1 /* CU_GRAPHICS_MAP_RESOURCE_FLAGS_READ_ONLY */
++
++typedef struct NvmpiEglFrame {
++    union {
++        void *pArray[NVMPI_EGL_MAX_PLANES];
++        void *pPitch[NVMPI_EGL_MAX_PLANES];
++    } frame;
++    unsigned int width;
++    unsigned int height;
++    unsigned int depth;
++    unsigned int pitch;
++    unsigned int planeCount;
++    unsigned int numChannels;
++    int frameType;      /* CUeglFrameType */
++    int eglColorFormat; /* CUeglColorFormat */
++    int cuFormat;       /* CUarray_format */
++} NvmpiEglFrame;
++
++typedef CUresult (*NvmpiCuCtxPushCurrent)(CUcontext ctx);
++typedef CUresult (*NvmpiCuCtxPopCurrent)(CUcontext *pctx);
++typedef CUresult (*NvmpiCuGraphicsEGLRegisterImage)(CUgraphicsResource *pRes, void *image, unsigned int flags);
++typedef CUresult (*NvmpiCuGraphicsResourceGetMappedEglFrame)(NvmpiEglFrame *eglframe, CUgraphicsResource resource, unsigned int deviceIndex, unsigned int mipmappedArrayIndex);
++typedef CUresult (*NvmpiCuGraphicsUnregisterResource)(CUgraphicsResource resource);
++typedef void *(*NvmpiEglGetDisplay)(void *display_id);
++typedef unsigned int (*NvmpiEglInitialize)(void *display, int *major, int *minor);
++typedef void *(*NvmpiEGLImageFromFd)(void *display, int fd);
++typedef int (*NvmpiDestroyEGLImage)(void *display, void *image);
++
++/* A pool buffer's EGL registration, cached per (pool id, fd): a
++ * decoder pool has a handful of buffers whose fds are fixed for
++ * the pool's lifetime, while registering an EGLImage per frame
++ * costs more than the copy it replaces (measured). Entries are
++ * reference-counted by the frames using them; an entry evicted
++ * from the table while still in use is destroyed by its last
++ * frame instead. */
++#define NVMPI_CACHE_SIZE 32
++
++typedef struct NvmpiCacheEntry {
++    uint64_t pool_id;
++    int fd;
++    CUgraphicsResource resource;
++    void *image;        /* EGLImageKHR */
++    NvmpiEglFrame eglframe;
++    int refs;
++    int zombie;         /* out of the table; destroy at refs == 0 */
++    /* everything needed to destroy the entry from any thread */
++    void *display;      /* EGLDisplay */
++    CUcontext cuda_ctx; /* context the resource was registered under */
++    NvmpiCuCtxPushCurrent cu_push;
++    NvmpiCuCtxPopCurrent cu_pop;
++    NvmpiCuGraphicsUnregisterResource cu_unreg;
++    NvmpiDestroyEGLImage egl_destroy;
++} NvmpiCacheEntry;
++
+ typedef struct CudaUploadContext {
+     const AVClass *class;
+     int device_idx;
+@@ -39,8 +120,284 @@ typedef struct CudaUploadContext {
+ 
+     AVBufferRef *hwdevice;
+     AVBufferRef *hwframe;
++
++    /* nvmpi zero-copy path, resolved lazily on first use */
++    int nvmpi_tried;
++    int nvmpi_available;
++    void *egl_display;
++    NvmpiCuCtxPushCurrent cu_push;
++    NvmpiCuCtxPopCurrent cu_pop;
++    NvmpiCuGraphicsEGLRegisterImage cu_reg;
++    NvmpiCuGraphicsResourceGetMappedEglFrame cu_get_frame;
++    NvmpiCuGraphicsUnregisterResource cu_unreg;
++    NvmpiEGLImageFromFd egl_from_fd;
++    NvmpiDestroyEGLImage egl_destroy;
++    NvmpiCacheEntry *nvmpi_cache[NVMPI_CACHE_SIZE];
+ } CudaUploadContext;
+ 
++/* One lock for all cache bookkeeping; contention is negligible
++ * (one lock/unlock per frame) and it keeps frame-free callbacks
++ * independent of the filter instance's lifetime. */
++static pthread_mutex_t nvmpi_cache_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static void nvmpi_entry_destroy(NvmpiCacheEntry *e)
++{
++    if (e->resource) {
++        if (e->cu_push(e->cuda_ctx) == CUDA_SUCCESS) {
++            e->cu_unreg(e->resource);
++            e->cu_pop(NULL);
++        }
++    }
++    if (e->image)
++        e->egl_destroy(e->display, e->image);
++    av_free(e);
++}
++
++typedef struct NvmpiWrap {
++    NvmpiCacheEntry *entry;
++    AVBufferRef *src;   /* input buf[0]: pins the decoder pool slot */
++} NvmpiWrap;
++
++static void nvmpi_wrap_free(void *opaque, uint8_t *data)
++{
++    NvmpiWrap *w = opaque;
++    NvmpiCacheEntry *e = w->entry;
++
++    pthread_mutex_lock(&nvmpi_cache_lock);
++    if (--e->refs == 0 && e->zombie)
++        nvmpi_entry_destroy(e);
++    pthread_mutex_unlock(&nvmpi_cache_lock);
++
++    av_buffer_unref(&w->src);
++    av_free(w);
++}
++
++static int nvmpi_load(AVFilterContext *ctx)
++{
++    CudaUploadContext *s = ctx->priv;
++    void *libcuda, *libegl, *libnvbuf;
++    NvmpiEglGetDisplay egl_get_display;
++    NvmpiEglInitialize egl_initialize;
++
++    if (s->nvmpi_tried)
++        return s->nvmpi_available;
++    s->nvmpi_tried = 1;
++
++    libcuda  = dlopen("libcuda.so.1", RTLD_NOW);
++    libegl   = dlopen("libEGL.so.1", RTLD_NOW);
++    /* The runtime ships the library under its full versioned name;
++     * the .so.1 symlink exists only where the -dev files are. */
++    libnvbuf = dlopen("libnvbuf_utils.so.1", RTLD_NOW);
++    if (!libnvbuf)
++        libnvbuf = dlopen("libnvbuf_utils.so.1.0.0", RTLD_NOW);
++    if (!libnvbuf)
++        libnvbuf = dlopen("libnvbuf_utils.so", RTLD_NOW);
++    if (!libcuda || !libegl || !libnvbuf) {
++        av_log(ctx, AV_LOG_INFO,
++               "nvmpi zero-copy upload unavailable (dlopen: %s)\n",
++               dlerror());
++        return 0;
++    }
++
++    s->cu_push      = (NvmpiCuCtxPushCurrent) dlsym(libcuda, "cuCtxPushCurrent_v2");
++    s->cu_pop       = (NvmpiCuCtxPopCurrent) dlsym(libcuda, "cuCtxPopCurrent_v2");
++    s->cu_reg       = (NvmpiCuGraphicsEGLRegisterImage) dlsym(libcuda, "cuGraphicsEGLRegisterImage");
++    s->cu_get_frame = (NvmpiCuGraphicsResourceGetMappedEglFrame) dlsym(libcuda, "cuGraphicsResourceGetMappedEglFrame");
++    s->cu_unreg     = (NvmpiCuGraphicsUnregisterResource) dlsym(libcuda, "cuGraphicsUnregisterResource");
++    egl_get_display = (NvmpiEglGetDisplay) dlsym(libegl, "eglGetDisplay");
++    egl_initialize  = (NvmpiEglInitialize) dlsym(libegl, "eglInitialize");
++    s->egl_from_fd  = (NvmpiEGLImageFromFd) dlsym(libnvbuf, "NvEGLImageFromFd");
++    s->egl_destroy  = (NvmpiDestroyEGLImage) dlsym(libnvbuf, "NvDestroyEGLImage");
++    if (!s->cu_push || !s->cu_pop || !s->cu_reg || !s->cu_get_frame ||
++        !s->cu_unreg || !egl_get_display || !egl_initialize ||
++        !s->egl_from_fd || !s->egl_destroy) {
++        av_log(ctx, AV_LOG_INFO,
++               "nvmpi zero-copy upload unavailable (missing symbol)\n");
++        return 0;
++    }
++
++    s->egl_display = egl_get_display(NULL); /* EGL_DEFAULT_DISPLAY */
++    if (!s->egl_display || !egl_initialize(s->egl_display, NULL, NULL)) {
++        av_log(ctx, AV_LOG_INFO,
++               "nvmpi zero-copy upload unavailable (EGL init)\n");
++        return 0;
++    }
++
++    s->nvmpi_available = 1;
++    return 1;
++}
++
++/* Find or register the cache entry for one pool buffer.
++ * Returns the entry with its refs incremented, or NULL. */
++static NvmpiCacheEntry *nvmpi_entry_get(AVFilterContext *ctx, int fd,
++                                        uint64_t pool_id)
++{
++    CudaUploadContext *s = ctx->priv;
++    AVHWDeviceContext *device = (AVHWDeviceContext *) s->hwdevice->data;
++    AVCUDADeviceContext *hwctx = device->hwctx;
++    NvmpiCacheEntry *e;
++    int i, slot;
++
++    pthread_mutex_lock(&nvmpi_cache_lock);
++    for (i = 0; i < NVMPI_CACHE_SIZE; i++) {
++        e = s->nvmpi_cache[i];
++        if (e && e->pool_id == pool_id && e->fd == fd) {
++            e->refs++;
++            pthread_mutex_unlock(&nvmpi_cache_lock);
++            return e;
++        }
++    }
++    pthread_mutex_unlock(&nvmpi_cache_lock);
++
++    /* Miss: do the EGL work outside the lock. */
++    e = av_mallocz(sizeof(*e));
++    if (!e)
++        return NULL;
++    e->pool_id     = pool_id;
++    e->fd          = fd;
++    e->display     = s->egl_display;
++    e->cuda_ctx    = hwctx->cuda_ctx;
++    e->cu_push     = s->cu_push;
++    e->cu_pop      = s->cu_pop;
++    e->cu_unreg    = s->cu_unreg;
++    e->egl_destroy = s->egl_destroy;
++
++    if (s->cu_push(hwctx->cuda_ctx) != CUDA_SUCCESS)
++        goto fail;
++    e->image = s->egl_from_fd(s->egl_display, fd);
++    if (e->image) {
++        CUgraphicsResource resource = NULL;
++        if (s->cu_reg(&resource, e->image, NVMPI_MAP_READ_ONLY) == CUDA_SUCCESS) {
++            memset(&e->eglframe, 0, sizeof(e->eglframe));
++            if (s->cu_get_frame(&e->eglframe, resource, 0, 0) == CUDA_SUCCESS &&
++                e->eglframe.frameType == NVMPI_EGL_FRAME_TYPE_PITCH &&
++                e->eglframe.planeCount >= 3)
++                e->resource = resource;
++            else
++                s->cu_unreg(resource);
++        }
++    }
++    s->cu_pop(NULL);
++    if (!e->image || !e->resource)
++        goto fail;
++
++    pthread_mutex_lock(&nvmpi_cache_lock);
++    slot = -1;
++    for (i = 0; i < NVMPI_CACHE_SIZE; i++) {
++        NvmpiCacheEntry *old = s->nvmpi_cache[i];
++        if (!old) {
++            slot = i;
++            break;
++        }
++        if (old->pool_id == pool_id && old->fd == fd) {
++            /* Another frame registered the same buffer meanwhile
++             * (not expected with one filter thread; stay safe). */
++            old->refs++;
++            pthread_mutex_unlock(&nvmpi_cache_lock);
++            nvmpi_entry_destroy(e);
++            return old;
++        }
++        if (slot < 0 && old->refs == 0)
++            slot = i;
++    }
++    if (slot < 0)
++        slot = 0;
++    if (s->nvmpi_cache[slot]) {
++        NvmpiCacheEntry *old = s->nvmpi_cache[slot];
++        if (old->refs == 0)
++            nvmpi_entry_destroy(old);
++        else
++            old->zombie = 1; /* its last frame destroys it */
++    }
++    e->refs = 1;
++    s->nvmpi_cache[slot] = e;
++    pthread_mutex_unlock(&nvmpi_cache_lock);
++    return e;
++
++fail:
++    if (e->image)
++        s->egl_destroy(s->egl_display, e->image);
++    av_free(e);
++    return NULL;
++}
++
++/* Wrap one reference-mode frame. Returns the CUDA frame, or NULL
++ * (the caller then copies as before). */
++static AVFrame *nvmpi_wrap_frame(AVFilterContext *ctx, AVFrame *in,
++                                 int fd, uint64_t pool_id)
++{
++    CudaUploadContext *s = ctx->priv;
++    NvmpiCacheEntry *e = NULL;
++    NvmpiWrap *w = NULL;
++    AVFrame *out = NULL;
++    int pl;
++
++    e = nvmpi_entry_get(ctx, fd, pool_id);
++    if (!e)
++        return NULL;
++
++    w = av_mallocz(sizeof(*w));
++    if (!w)
++        goto fail;
++    w->entry = e;
++    w->src = av_buffer_ref(in->buf[0]);
++    if (!w->src)
++        goto fail;
++
++    out = av_frame_alloc();
++    if (!out)
++        goto fail;
++    if (av_frame_copy_props(out, in) < 0)
++        goto fail;
++
++    out->format = AV_PIX_FMT_CUDA;
++    out->width  = in->width;
++    out->height = in->height;
++    out->buf[0] = av_buffer_create((uint8_t *) e->eglframe.frame.pPitch[0],
++                                   (size_t) in->linesize[0] * in->height,
++                                   nvmpi_wrap_free, w, 0);
++    if (!out->buf[0])
++        goto fail;
++    w = NULL; /* the buffer owns the wrap now */
++    for (pl = 0; pl < 3; pl++) {
++        out->data[pl]     = e->eglframe.frame.pPitch[pl];
++        out->linesize[pl] = in->linesize[pl];
++    }
++    out->hw_frames_ctx = av_buffer_ref(s->hwframe);
++    if (!out->hw_frames_ctx)
++        goto fail;
++
++    {
++        static int logged = 0;
++        if (!logged) {
++            logged = 1;
++            av_log(ctx, AV_LOG_INFO,
++                   "nvmpi zero-copy upload active (dmabuf mapped via EGL)\n");
++        }
++    }
++
++    return out;
++
++fail:
++    if (out && out->buf[0]) {
++        /* buf[0] owns the wrap; freeing the frame releases the
++         * cache entry through nvmpi_wrap_free. */
++        av_frame_free(&out);
++        return NULL;
++    }
++    av_frame_free(&out);
++    if (w) {
++        av_buffer_unref(&w->src);
++        av_free(w);
++    }
++    /* the entry was never handed to a wrap: release it here */
++    pthread_mutex_lock(&nvmpi_cache_lock);
++    if (--e->refs == 0 && e->zombie)
++        nvmpi_entry_destroy(e);
++    pthread_mutex_unlock(&nvmpi_cache_lock);
++    return NULL;
++}
++
+ static av_cold int cudaupload_init(AVFilterContext *ctx)
+ {
+     CudaUploadContext *s = ctx->priv;
+@@ -54,6 +411,20 @@ static av_cold int cudaupload_init(AVFilterContext *ctx)
+ static av_cold void cudaupload_uninit(AVFilterContext *ctx)
+ {
+     CudaUploadContext *s = ctx->priv;
++    int i;
++
++    pthread_mutex_lock(&nvmpi_cache_lock);
++    for (i = 0; i < NVMPI_CACHE_SIZE; i++) {
++        NvmpiCacheEntry *e = s->nvmpi_cache[i];
++        if (e) {
++            if (e->refs == 0)
++                nvmpi_entry_destroy(e);
++            else
++                e->zombie = 1; /* its last frame destroys it */
++            s->nvmpi_cache[i] = NULL;
++        }
++    }
++    pthread_mutex_unlock(&nvmpi_cache_lock);
+ 
+     av_buffer_unref(&s->hwframe);
+     av_buffer_unref(&s->hwdevice);
+@@ -146,10 +517,27 @@ static int cudaupload_filter_frame(AVFilterLink *link, AVFrame *in)
+ {
+     AVFilterContext   *ctx = link->dst;
+     AVFilterLink  *outlink = ctx->outputs[0];
++    CudaUploadContext *s = ctx->priv;
+ 
+     AVFrame *out = NULL;
+     int ret;
+ 
++    /* nvmpi reference-mode frames are mapped, not copied. */
++    if (s->output_format == CUDAUPLOAD_FMT_CUDA &&
++        in->format == AV_PIX_FMT_YUV420P && in->buf[0] && in->buf[1]) {
++        const NvmpiFrameInfo *info = (const NvmpiFrameInfo *) in->buf[1]->data;
++        if (info->magic == NVMPI_FRAME_INFO_MAGIC && info->dmabuf_fd >= 0 &&
++            nvmpi_load(ctx)) {
++            out = nvmpi_wrap_frame(ctx, in, info->dmabuf_fd, info->pool_id);
++            if (out) {
++                av_frame_free(&in);
++                return ff_filter_frame(ctx->outputs[0], out);
++            }
++            av_log(ctx, AV_LOG_WARNING,
++                   "nvmpi zero-copy upload failed; copying instead\n");
++        }
++    }
++
+     out = ff_get_video_buffer(outlink, outlink->w, outlink->h);
+     if (!out) {
+         ret = AVERROR(ENOMEM);
+diff --git a/libavcodec/nvmpi_frame.h b/libavcodec/nvmpi_frame.h
+new file mode 100644
+index 0000000..05628a3
+--- /dev/null
++++ b/libavcodec/nvmpi_frame.h
+@@ -0,0 +1,32 @@
++/*
++ * Handover between the nvmpi decoder glue and the hwupload_cuda
++ * filter: for a frame delivered in libnvmpi's reference mode, the
++ * decoder glue attaches an NvmpiFrameInfo as the frame's buf[1].
++ * buf[0] keeps its usual meaning (the pool buffer's CPU mapping,
++ * whose reference releases the pool slot); buf[1] only carries the
++ * dmabuf fd so a filter can map the very same buffer for the GPU
++ * (EGLImage) instead of copying the pixels out of the mapping.
++ * The fd belongs to the decoder pool and stays valid exactly as
++ * long as buf[0] is referenced; consumers must hold a reference to
++ * buf[0] while they use the fd and must not close the fd.
++ *
++ * This file is part of the denpa-nvmpi-jetson kit's FFmpeg patches.
++ */
++
++#ifndef AVCODEC_NVMPI_FRAME_H
++#define AVCODEC_NVMPI_FRAME_H
++
++#include <stdint.h>
++
++#define NVMPI_FRAME_INFO_MAGIC 0x4e4d5046U /* "NMPF" */
++
++typedef struct NvmpiFrameInfo {
++    uint32_t magic;
++    int32_t dmabuf_fd;
++    /* Serial of the decoder pool the buffer belongs to (see
++     * nvmpi_frame_get_pool_id); (pool_id, dmabuf_fd) identifies
++     * the buffer for as long as the frame is referenced. */
++    uint64_t pool_id;
++} NvmpiFrameInfo;
++
++#endif /* AVCODEC_NVMPI_FRAME_H */
+--- a/libavcodec/nvmpi_dec.c
++++ b/libavcodec/nvmpi_dec.c
+@@ -55,6 +55,7 @@
+ #include "avcodec.h"
+ #include "codec_internal.h"
+ #include "decode.h"
++#include "nvmpi_frame.h"
+ #include "libavutil/buffer.h"
+ #include "libavutil/common.h"
+ #include "libavutil/frame.h"
+@@ -334,6 +335,28 @@
+             return AVERROR(ENOMEM);
+         }
+ 
++        /* Hand the pool buffer's dmabuf fd to downstream filters
++         * (buf[1], see nvmpi_frame.h) so hwupload_cuda can map the
++         * buffer for the GPU instead of copying the pixels. Failure
++         * to attach it is not fatal: the filter then copies. */
++        {
++            int fd = nvmpi_frame_get_fd(ref_handle);
++            if (fd >= 0) {
++                NvmpiFrameInfo *info = av_mallocz(sizeof(*info));
++                if (info) {
++                    info->magic     = NVMPI_FRAME_INFO_MAGIC;
++                    info->dmabuf_fd = fd;
++                    info->pool_id   = nvmpi_frame_get_pool_id(ref_handle);
++                    frame->buf[1] = av_buffer_create((uint8_t *) info,
++                                                     sizeof(*info),
++                                                     av_buffer_default_free,
++                                                     NULL, 0);
++                    if (!frame->buf[1])
++                        av_freep(&info);
++                }
++            }
++        }
++
+         frame->data[0] = _nvframe->payload[0];
+         frame->data[1] = _nvframe->payload[1];
+         frame->data[2] = _nvframe->payload[2];

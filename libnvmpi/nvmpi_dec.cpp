@@ -66,6 +66,7 @@ struct nvmpi_frame_pool
 	std::mutex m;
 	int refs{1};
 	bool orphaned{false};
+	unsigned long serial{0};
 	int fd[REF_POOL_SIZE];
 	unsigned char* map[REF_POOL_SIZE][MAX_NUM_PLANES];
 	unsigned int pitch[MAX_NUM_PLANES];
@@ -120,9 +121,11 @@ static void ref_pool_orphan(nvmpi_frame_pool* pool)
 	ref_pool_release_ref(pool);
 }
 
+static unsigned long pool_serial_counter = 0;
 static nvmpi_frame_pool* ref_pool_create(NvBufferCreateParams* params, unsigned int num_planes)
 {
 	nvmpi_frame_pool* pool = new nvmpi_frame_pool();
+	pool->serial = ++pool_serial_counter;
 	pool->num_planes = num_planes;
 	for (int i = 0; i < REF_POOL_SIZE; i++) pool->fd[i] = -1;
 	for (int i = 0; i < REF_POOL_SIZE; i++) {
@@ -817,3 +820,19 @@ void nvmpi_frame_release(void* handle){
 }
 
 
+
+extern "C" int nvmpi_frame_get_fd(void* handle)
+{
+	if (!handle) return -1;
+	nvmpi_ref_handle* h = (nvmpi_ref_handle*) handle;
+	if (!h->pool || h->slot < 0) return -1;
+	return h->pool->fd[h->slot];
+}
+
+extern "C" unsigned long nvmpi_frame_get_pool_id(void* handle)
+{
+	if (!handle) return 0;
+	nvmpi_ref_handle* h = (nvmpi_ref_handle*) handle;
+	if (!h->pool) return 0;
+	return h->pool->serial;
+}

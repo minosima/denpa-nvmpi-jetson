@@ -91,6 +91,23 @@ extern "C" {
 
 	void nvmpi_frame_release(void* handle);
 
+	/* The dmabuf fd of the pool buffer behind a reference-mode frame
+	 * handle, or -1 if the handle is not a pool frame. The fd belongs
+	 * to the pool: it stays valid while the handle is held (until
+	 * nvmpi_frame_release) and must not be closed by the caller. It
+	 * lets a consumer map the decoded buffer directly (e.g. as an
+	 * EGLImage for CUDA) instead of copying the pixels out of the
+	 * CPU mapping. */
+	int nvmpi_frame_get_fd(void* handle);
+
+	/* A serial number identifying the pool a reference-mode frame
+	 * handle belongs to (0 if none). A pool's fds are fixed for the
+	 * pool's lifetime, so (pool id, fd) uniquely identifies one
+	 * pool buffer across decoder flushes and pool recreations;
+	 * consumers that cache per-buffer state (e.g. an EGLImage) can
+	 * key the cache on it safely. */
+	unsigned long nvmpi_frame_get_pool_id(void* handle);
+
 	int nvmpi_decoder_close(nvmpictx* ctx);
 
 	nvmpictx* nvmpi_create_encoder(nvCodingType codingType,nvEncParam * param);
