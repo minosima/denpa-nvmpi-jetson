@@ -1,8 +1,8 @@
 diff --git a/src/lib/components/player/StageTail.svelte b/src/lib/components/player/StageTail.svelte
-index 1487381..61f7cbb 100644
+index 74241c5..ea224f3 100644
 --- a/src/lib/components/player/StageTail.svelte
 +++ b/src/lib/components/player/StageTail.svelte
-@@ -54,6 +54,8 @@
+@@ -61,6 +61,8 @@
      fold?: SettingRow[];
      /** コーデック (`settings.ts` の `liveCodecs` / `recordingCodecs`)。選べないときは省く */
      codec?: SettingChoice | undefined;
@@ -11,7 +11,7 @@ index 1487381..61f7cbb 100644
      /** 音声 (`settings.ts` の `audioTracks`)。選べるものが 2 つ以上あるときだけ */
      audio?: SettingChoice | undefined;
      /** CM スキップ (観る画面で、CM の入った録画だけ) */
-@@ -93,6 +95,7 @@
+@@ -101,6 +103,7 @@
      fullscreen,
      stage,
      codec,
@@ -19,7 +19,7 @@ index 1487381..61f7cbb 100644
      audio,
      cm,
      data,
-@@ -226,7 +229,7 @@
+@@ -242,7 +245,7 @@
      },
    ]);
    const choices = $derived(
@@ -29,7 +29,7 @@ index 1487381..61f7cbb 100644
  </script>
  
 diff --git a/src/lib/components/player/icons.ts b/src/lib/components/player/icons.ts
-index abc0e4d..00b8536 100644
+index 68e1115..50eb8f7 100644
 --- a/src/lib/components/player/icons.ts
 +++ b/src/lib/components/player/icons.ts
 @@ -23,6 +23,8 @@ export { default as BACK } from "~icons/lucide/chevron-left";
@@ -42,7 +42,7 @@ index abc0e4d..00b8536 100644
  export { default as COPY } from "~icons/lucide/copy";
  /** 端末に保存 (切り抜きの画面で 1 枚を開いたとき) */
 diff --git a/src/lib/components/player/settings.ts b/src/lib/components/player/settings.ts
-index 3c43aad..fa055c0 100644
+index d4e4212..127ff9f 100644
 --- a/src/lib/components/player/settings.ts
 +++ b/src/lib/components/player/settings.ts
 @@ -8,6 +8,7 @@ import {
@@ -155,7 +155,7 @@ index 3c43aad..fa055c0 100644
    icon: IconShape,
    player: LiveTracks,
 diff --git a/src/lib/hw.ts b/src/lib/hw.ts
-index 40d3da1..3dac23b 100644
+index 4e80bca..3ca2658 100644
 --- a/src/lib/hw.ts
 +++ b/src/lib/hw.ts
 @@ -16,6 +16,8 @@ export type HwCodec = (typeof HW_CODECS)[number];
@@ -184,7 +184,7 @@ index 40d3da1..3dac23b 100644
    qsv: "QSV",
    amf: "AMF",
 diff --git a/src/lib/live-choice.ts b/src/lib/live-choice.ts
-index 16757b3..06963b8 100644
+index 57b5109..02147f4 100644
 --- a/src/lib/live-choice.ts
 +++ b/src/lib/live-choice.ts
 @@ -5,6 +5,7 @@
@@ -229,7 +229,7 @@ index 16757b3..06963b8 100644
  export function formatLabel(
    format: LiveFormat,
 diff --git a/src/lib/live.ts b/src/lib/live.ts
-index 6f024ba..a95f356 100644
+index 7061467..3da8e5e 100644
 --- a/src/lib/live.ts
 +++ b/src/lib/live.ts
 @@ -67,7 +67,7 @@ export function codecsFor(
@@ -242,10 +242,10 @@ index 6f024ba..a95f356 100644
  }
  
 diff --git a/src/lib/player/core.svelte.ts b/src/lib/player/core.svelte.ts
-index cf56faf..cebe857 100644
+index 9306a07..fafba7a 100644
 --- a/src/lib/player/core.svelte.ts
 +++ b/src/lib/player/core.svelte.ts
-@@ -68,7 +68,7 @@ import {
+@@ -74,7 +74,7 @@ import {
    type BroadcastCodec,
    broadcastFormat,
    formatLabel,
@@ -254,7 +254,7 @@ index cf56faf..cebe857 100644
    type LiveChoice,
    type LiveFormat,
    shownCodec,
-@@ -222,7 +222,11 @@ const LIVE_HANDOFF_GIVE_UP = 12_000;
+@@ -228,7 +228,11 @@ const LIVE_HANDOFF_GIVE_UP = 12_000;
   * 音声も覚える。番組が変わって無くなっても、サーバは主音声を選ぶ (`arib.pickTrack`)。
   * 形式は**メニューで選んだもの** (`choice`) を覚え、自動で決まった形式は覚えない (開いた場所で変わる)
   */
@@ -267,7 +267,7 @@ index cf56faf..cebe857 100644
    const value = encodeURIComponent(
      JSON.stringify({
        channelType: target.channelType,
-@@ -234,6 +238,10 @@ function remember(target: Tuned, choice: LiveChoice): void {
+@@ -240,6 +244,10 @@ function remember(target: Tuned, choice: LiveChoice): void {
          ? {}
          : { audio: target.audio }),
        choice,
@@ -278,7 +278,7 @@ index cf56faf..cebe857 100644
      }),
    );
    // パスは接頭辞込み (`cookie.writeCookie`)
-@@ -251,6 +259,11 @@ export interface PlaybackOptions {
+@@ -257,6 +265,11 @@ export interface PlaybackOptions {
     * 追っかけは覚えないので省く (自動)
     */
    choice?: LiveChoice;
@@ -290,10 +290,10 @@ index cf56faf..cebe857 100644
    /** 開いた名前が家の中か (サーバが決める。`server/viewing.ts`)。「自動」の形式を決めるのに使う */
    indoor?: boolean;
    /**
-@@ -327,6 +340,11 @@ export function playbackCore(options: PlaybackCoreOptions) {
-    * 覚えていたエンコードするものがメニューに並んでいなければ、自動として扱う (`inUse`。値は書き換えない)
+@@ -344,6 +357,11 @@ export function playbackCore(options: PlaybackCoreOptions) {
+    * サーバで組むときは読めずにオフ (`keep.read`) で、画面で組み直すときに読む
     */
-   let choice = $state<LiveChoice>(options.choice ?? "auto");
+   let dataSaver = $state(storedDataSaver(read(DATA_SAVER_KEY)));
 +  /**
 +   * 解像度の固定 (段か `audio`)。null は固定しない (回線に合わせて自動で上げ下げする)。
 +   * 固定している間は `RungAdapter` に手動として渡し、段を動かさない (`adapt`)
@@ -302,7 +302,7 @@ index cf56faf..cebe857 100644
    /** AV1 を受け取れなかった (`start`)。**この画面を開いている間は**自動で AV1 を選ばない。選び直せば試し直す */
    let av1GaveUp = false;
    /**
-@@ -353,7 +371,12 @@ export function playbackCore(options: PlaybackCoreOptions) {
+@@ -370,7 +388,12 @@ export function playbackCore(options: PlaybackCoreOptions) {
    /** いま再生中の段 (`tuned` の答え)。メニューの「自動 (H.264 540p)」に出す */
    let served = $state<Step>(0);
    /** リクエストする段。局を変えても、追っかけのシークでも持ち越す */
@@ -316,7 +316,7 @@ index cf56faf..cebe857 100644
    /** サーバが入れ替えで止まると知らせてきた時刻 (`restarting`)。繋ぎ直すまで、回線が細いとして下げない (`live-adapt.holdsDown`)。来ていなければ null */
    let restartingAt: number | null = null;
    /** 切れた接続を繋ぎ直している。次の `tuned` から `HOLD_AFTER_RECONNECT` の間は下げない */
-@@ -896,7 +919,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+@@ -913,7 +936,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
       * **上げた段がいつまでも映り始めなければ戻す** (`PROBE_START`)。足りない段では最初のキーフレームが届かず、
       * `tuned` も溜まった前の段の映像の後ろに並ぶ。刻みは映っている間しか回らないので、ここで数える
       */
@@ -325,7 +325,7 @@ index cf56faf..cebe857 100644
      if (upAsk !== null && starting) {
        if (now - upAsk.at >= PROBE_START) {
          const from = upAsk.from;
-@@ -909,6 +932,19 @@ export function playbackCore(options: PlaybackCoreOptions) {
+@@ -926,6 +949,19 @@ export function playbackCore(options: PlaybackCoreOptions) {
      }
      if (starting) return;
      upAsk = null;
@@ -344,8 +344,8 @@ index cf56faf..cebe857 100644
 +    }
      /*
       * 互換モードで H.264 を描けない (打ち切って MPEG-2 に移った・VideoDecoder が H.264 を持たない)。段を下げた先は、
-      * GPU でエンコードできるものが無ければソフトウェアの H.264 になる (`server/live.ts` の `rungCodec`) ので描けない
-@@ -927,7 +963,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+      * GPU でもソフトウェアでも AV1 をその段で出せなければ H.264 になる (`server/live.ts` の `rungCodec`) ので描けない
+@@ -944,7 +980,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
        now,
        route: "live",
        current: served,
@@ -354,7 +354,7 @@ index cf56faf..cebe857 100644
        throughput: bps,
        ahead,
        waiting: stuckNow(now),
-@@ -1915,7 +1951,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+@@ -1936,7 +1972,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
        if (chosen !== undefined) audios = [...audios, chosen];
        if (tuned !== null) {
          tuned = { ...tuned, audio: id };
@@ -363,17 +363,17 @@ index cf56faf..cebe857 100644
        }
        pickAudio();
        return;
-@@ -1951,7 +1987,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+@@ -1974,7 +2010,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
      // 手で選んだものは段を下げない (`adapt`)。下げていたら元の画質でリクエストし直す
      if (next !== "auto") asked = 0;
      if (element === null) return;
 -    if (tuned !== null) remember(tuned, choice);
 +    if (tuned !== null) remember(tuned, choice, rungPin);
-     // MPEG-2 をデコードできるかをまだ確かめていなければ、決まる形式が分からない。リクエストし直して確かめる
-     const unknown = rawProblem === undefined && needsRawCheck();
-     // 段を下げて流しているなら、形式はサーバが選んでいる。自動のままなら変わらない
-@@ -1967,6 +2003,37 @@ export function playbackCore(options: PlaybackCoreOptions) {
-     requestAgain();
+     reselect(before);
+   }
+ 
+@@ -2047,6 +2083,37 @@ export function playbackCore(options: PlaybackCoreOptions) {
+     return list.length > 0 && !(compat && !list.includes("h264"));
    }
  
 +  /**
@@ -409,8 +409,8 @@ index cf56faf..cebe857 100644
 +
    /** 選んでいるものから決まる形式が、MPEG-2 になりうるか (デコードできるかを確かめる必要があるか)。4K の局の放送のままは HEVC */
    function needsRawCheck(): boolean {
-     return (
-@@ -2040,9 +2107,24 @@ export function playbackCore(options: PlaybackCoreOptions) {
+     // データセーバーで段を下げるなら、MPEG-2 では流さない
+@@ -2130,11 +2197,26 @@ export function playbackCore(options: PlaybackCoreOptions) {
      return shownCodec(codecs, (id) => (compat ? canvasCan(id) : mseCan(id)));
    }
  
@@ -432,12 +432,14 @@ index cf56faf..cebe857 100644
 +
 +  /** いま使う選択。覚えていたエンコードするものは、メニューに並んでいるもの (`menuCodecs`) のどれかと同じときだけ (`keptChoiceIn`) */
    function inUse(): LiveChoice {
+     // データセーバーは「自動」の上限。覚えている選択は書き換えない
+     if (dataSaver) return "auto";
 -    return keptChoice(choice, menuCodec());
 +    return keptChoiceIn(choice, menuCodecs());
    }
  
    /**
-@@ -2092,7 +2174,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+@@ -2185,7 +2267,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
      ) {
        note(`MPEG-2 を再生できません: ${rawProblem}`);
        choice = "auto";
@@ -446,7 +448,7 @@ index cf56faf..cebe857 100644
      }
      const next = decideFormat();
      if (next === null) {
-@@ -2200,6 +2282,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+@@ -2293,6 +2375,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
      keepList = false,
    ): Promise<void> {
      chase = null;
@@ -454,7 +456,7 @@ index cf56faf..cebe857 100644
  
      // 別の局へ移るなら、カードの番号は選局したエージェントから知らされ直す (`card`)
      if (!keepList) cardId = null;
-@@ -2216,7 +2299,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
+@@ -2309,7 +2392,7 @@ export function playbackCore(options: PlaybackCoreOptions) {
       * 形式はメニューの選択 (`choice`) から `begin` が決め直す (`pickFormat`。`target` の `codec`・`raw` は使わない)。
       * 局を変えても選択は引き継ぐ (その端末で出るかの話)。覚えておくと次に開いたときサーバが同じ決め方で先回りする (`warm`)
       */
@@ -463,7 +465,7 @@ index cf56faf..cebe857 100644
      await begin(video, keepList);
    }
  
-@@ -3810,7 +3893,16 @@ export function playbackCore(options: PlaybackCoreOptions) {
+@@ -3900,7 +3983,16 @@ export function playbackCore(options: PlaybackCoreOptions) {
      get shown() {
        return menuCodec();
      },
@@ -481,10 +483,10 @@ index cf56faf..cebe857 100644
      get holding() {
        return holding;
 diff --git a/src/lib/server/config.ts b/src/lib/server/config.ts
-index 7b19f72..a02734c 100644
+index d1062e8..53e7e88 100644
 --- a/src/lib/server/config.ts
 +++ b/src/lib/server/config.ts
-@@ -190,6 +190,13 @@ export const config = {
+@@ -210,6 +210,13 @@ export const config = {
     * ここを変えても ffmpeg が開く場所は変わらない。変えるのはテスト (偽のデバイス) だけ
     */
    rkmppDevice: str("RKMPP_DEVICE", "/dev/mpp_service"),
@@ -499,7 +501,7 @@ index 7b19f72..a02734c 100644
     * NVIDIA の GPU のデバイスファイル (`nvidia0`・`nvidia1` …) を探すフォルダ。在れば NVENC を試す
     * (server/hwenc.ts)。ffmpeg は GPU をデバイスファイルではなく番号 (`-gpu N`) で受けるので、
 diff --git a/src/lib/server/encoder.ts b/src/lib/server/encoder.ts
-index bfc0649..9cc0ec7 100644
+index d92122b..22d5303 100644
 --- a/src/lib/server/encoder.ts
 +++ b/src/lib/server/encoder.ts
 @@ -102,12 +102,15 @@ import {
@@ -515,10 +517,10 @@ index bfc0649..9cc0ec7 100644
    windowLabel,
  } from "./fps";
 +import { locateSlice, removeSlice, writeSlice } from "./fps-index";
- import { fileSize, pruneEmptyDirs, removeIfExists, scratchBase } from "./fsx";
  import {
-   hwArgs,
-@@ -178,6 +181,38 @@ export function deinterlace(smooth: boolean): string {
+   fileSize,
+   pruneEmptyDirs,
+@@ -185,6 +188,38 @@ export function deinterlace(smooth: boolean): string {
      : "bwdif=mode=send_frame:deint=interlaced";
  }
  
@@ -557,7 +559,7 @@ index bfc0649..9cc0ec7 100644
  /**
   * コマ数の実測 1 窓に待つ上限 (ms)。**ffmpeg が固まっても、エンコードの待ち行列を止めたままにしない。**
   * 1 窓は録画の 30 秒ぶん (BS でも約 90 MB) を読んでデコードするだけなので、低い優先度で CPU をライブに譲っても、
-@@ -197,18 +232,90 @@ async function measureWindow(
+@@ -204,18 +239,90 @@ async function measureWindow(
    } catch {
      return UNMEASURED;
    }
@@ -658,7 +660,7 @@ index bfc0649..9cc0ec7 100644
  }
  
  /**
-@@ -330,15 +437,30 @@ export function videoArgs(
+@@ -337,15 +444,30 @@ export function videoArgs(
     * (`HLG_TO_SDR`。ライブの `uhdVideoArgs` と同じ)。理由は docs/encode.md「4K の局の録画」
     */
    const hdr = uhd && codec === "av1";
@@ -691,7 +693,7 @@ index bfc0649..9cc0ec7 100644
       * (Rockchip MPP・NVENC・AMF・VideoToolbox・MediaCodec・V4L2 M2M は出す高さとコマ数でビットレートを決める)。
       * 使うかどうかは `encode-choice.recordWays` (起動時の試しのエンコード・設定・測った結果)。**落ちたら次の方式か
       * ソフトウェアで再エンコードする** (runJob) ので、ここで保険はかけない
-@@ -350,7 +472,7 @@ export function videoArgs(
+@@ -357,7 +479,7 @@ export function videoArgs(
      return {
        filter: [...steps, ...hw.filter].join(","),
        encoder: hw.encoder,
@@ -1109,7 +1111,7 @@ index 6bf8d35..fd9ee69 100644
   * 窓の多数決で 60 コマにするか決める。**迷ったら 60 コマ**。60i が 24p 系 + 30p と同数以上、
   * または測れた窓が無ければ 60。本物の 60i を 30 コマに落とすと動きが崩れるが、逆は無駄が出るだけ
 diff --git a/src/lib/server/hwenc.ts b/src/lib/server/hwenc.ts
-index 5fff98f..ac22702 100644
+index e855ec5..bfe9170 100644
 --- a/src/lib/server/hwenc.ts
 +++ b/src/lib/server/hwenc.ts
 @@ -34,6 +34,10 @@ import { run } from "./stream";
@@ -1255,12 +1257,12 @@ index 5fff98f..ac22702 100644
    const usable = devices.filter((d) =>
      HW_KINDS.some((kind) => d[kind].length > 0),
 diff --git a/src/lib/server/live.ts b/src/lib/server/live.ts
-index 1426888..9e41ee2 100644
+index 09bc4a7..a20549e 100644
 --- a/src/lib/server/live.ts
 +++ b/src/lib/server/live.ts
-@@ -127,7 +127,12 @@ import { orm } from "./db";
+@@ -128,7 +128,12 @@ import { orm } from "./db";
  import { type Held, holdUse } from "./device-use";
- import { liveDevices } from "./encode-choice";
+ import { liveDevices, queuePressure } from "./encode-choice";
  import { CPU } from "./encode-room";
 -import { aribServiceId, deinterlace } from "./encoder";
 +import {
@@ -1272,7 +1274,7 @@ index 1426888..9e41ee2 100644
  import { followOnAir } from "./epg";
  import { emit, type Yielded } from "./events";
  import { pruneExpired } from "./expiring";
-@@ -363,6 +368,13 @@ export function encodeArgs(
+@@ -365,6 +370,13 @@ export function encodeArgs(
      "-probesize",
      copy ? HEVC_COPY_PROBE : "100000",
      // GPU デバイスを開く。デコードから GPU なら `-hwaccel` もここ (入力より前でないと効かない)
@@ -1286,7 +1288,7 @@ index 1426888..9e41ee2 100644
      ...(picture?.input ?? []),
      "-i",
      "pipe:0",
-@@ -527,6 +539,16 @@ function broadcastFilters(smooth: boolean): string[] {
+@@ -529,6 +541,16 @@ function broadcastFilters(smooth: boolean): string[] {
    return smooth ? [deinterlace(true)] : [deinterlace(false), "fps=30000/1001"];
  }
  
@@ -1303,7 +1305,7 @@ index 1426888..9e41ee2 100644
  /**
   * 映像のエンコード方式。**見ている人が選べる** (`LiveCodec`)。
   *
-@@ -619,12 +641,21 @@ export function videoArgs(
+@@ -621,12 +643,21 @@ export function videoArgs(
        null,
        !smooth,
      );
@@ -1327,7 +1329,7 @@ index 1426888..9e41ee2 100644
        ).join(","),
        // -g はソフトウェアと揃える
        encoder: [
-@@ -739,13 +770,29 @@ function rungVideo(
+@@ -777,13 +808,29 @@ function rungVideo(
    // 元のコマ数のまま出すか (エンコード済みで、元が段のコマ数以下)
    const keep = !interlaced && fps !== null && fps > 0 && fps <= spec.fps;
    const gop = ["-g", String(keep ? Math.max(1, Math.round(fps)) : spec.fps)];
@@ -1359,7 +1361,7 @@ index 1426888..9e41ee2 100644
    ];
    if (hw !== null) {
      const full = hw.full && interlaced;
-@@ -754,7 +801,7 @@ function rungVideo(
+@@ -792,7 +839,7 @@ function rungVideo(
        bps,
      });
      return {
@@ -1368,7 +1370,7 @@ index 1426888..9e41ee2 100644
        filter: (full ? gpu.filter : [...cpu, ...gpu.filter]).join(","),
        encoder: [
          "-c:v",
-@@ -1507,6 +1554,29 @@ export function liveHwFailed(codec: StreamCodec, hw: LiveHw): boolean {
+@@ -1728,6 +1775,29 @@ export function liveHwFailed(codec: StreamCodec, hw: LiveHw): boolean {
    return remembered(gpuFailed, hwKey(codec, hw));
  }
  
@@ -1398,7 +1400,7 @@ index 1426888..9e41ee2 100644
  /**
   * GPU でエンコードできなかった経路を覚える。しばらくは `pickLiveHw` がソフトウェアを返す。
   *
-@@ -2324,7 +2394,10 @@ class Session {
+@@ -2611,7 +2681,10 @@ class Session {
            : (this.channel.split("@")[0] ?? this.channel),
        // 受けた局はライブの答えだけに載せる (追っかけには付けない)
        ...(this.source === undefined ? { serviceId: this.serviceId } : {}),
@@ -1410,7 +1412,7 @@ index 1426888..9e41ee2 100644
        codec: this.codec,
        raw: this.raw,
        rung: this.rung,
-@@ -5210,7 +5283,7 @@ export function attend(connection: Connection): void {
+@@ -5838,7 +5911,7 @@ export function attend(connection: Connection): void {
              channelType,
              channel,
              serviceId,
@@ -1848,7 +1850,7 @@ index 0000000..d9bbd9f
 +  return { frameWidth: width, frameHeight: height, rect, orientation };
 +}
 diff --git a/src/lib/server/viewing.ts b/src/lib/server/viewing.ts
-index e845700..6c2a2e3 100644
+index 90662f6..820e02f 100644
 --- a/src/lib/server/viewing.ts
 +++ b/src/lib/server/viewing.ts
 @@ -6,6 +6,7 @@
@@ -1867,7 +1869,7 @@ index e845700..6c2a2e3 100644
  } from "../live-choice";
  import { parseRung, type Rung } from "../rungs";
  import {
-@@ -216,6 +218,8 @@ interface Kept {
+@@ -242,6 +244,8 @@ interface Kept {
    channel?: string;
    audio?: string;
    choice: LiveChoice;
@@ -1876,7 +1878,7 @@ index e845700..6c2a2e3 100644
  }
  
  /**
-@@ -244,6 +248,8 @@ export function readKept(
+@@ -270,6 +274,8 @@ export function readKept(
      }
      const id = saved["serviceId"];
      if (typeof id === "number" && Number.isInteger(id)) kept.serviceId = id;
@@ -1886,7 +1888,7 @@ index e845700..6c2a2e3 100644
    } catch {
      return { choice: "auto" };
 diff --git a/src/routes/chase/[id]/+page.svelte b/src/routes/chase/[id]/+page.svelte
-index cd9a41e..137b998 100644
+index fa5c212..dcbdf40 100644
 --- a/src/routes/chase/[id]/+page.svelte
 +++ b/src/routes/chase/[id]/+page.svelte
 @@ -22,6 +22,7 @@
@@ -1905,7 +1907,7 @@ index cd9a41e..137b998 100644
      liveSubtitle,
      muteRow,
      speedRow,
-@@ -476,6 +478,7 @@
+@@ -478,6 +480,7 @@
              {fullscreen}
              {stage}
              codec={liveCodec(CODEC, player)}
@@ -1914,10 +1916,10 @@ index cd9a41e..137b998 100644
              subtitle={liveSubtitle(CAPTION, player)}
              jikkyo={data.jikkyoAllowed
 diff --git a/src/routes/live/+page.server.ts b/src/routes/live/+page.server.ts
-index eb1359e..4c83b7f 100644
+index bbbd810..a900def 100644
 --- a/src/routes/live/+page.server.ts
 +++ b/src/routes/live/+page.server.ts
-@@ -189,6 +189,8 @@ export function load(event) {
+@@ -190,6 +190,8 @@ export function load(event) {
      ticket: start === null ? null : issue(),
      /** コーデックのメニューで選んでいるもの (端末ごと。`LAST_COOKIE`) */
      choice: kept.choice,
@@ -1925,9 +1927,9 @@ index eb1359e..4c83b7f 100644
 +    rungPin: kept.rungPin ?? null,
      /** 開いた名前が家の中か (`#lib/host.ts` の `indoorHost`)。「自動」の形式を画面が決めるのに使う */
      indoor: viewing.indoor,
-     /** ライブで H.265 を出せるか (ライブのエンコーダが GPU のときだけ。`viewing.viewingOptions`) */
+     /** ライブで H.265 を出せるか (GPU に載るか、ソフトウェアで段 0 を流せるとき。`viewing.viewingOptions`) */
 diff --git a/src/routes/live/+page.svelte b/src/routes/live/+page.svelte
-index 216d7c9..ff69fdd 100644
+index ece2070..a4417dd 100644
 --- a/src/routes/live/+page.svelte
 +++ b/src/routes/live/+page.svelte
 @@ -35,6 +35,7 @@
@@ -1954,7 +1956,7 @@ index 216d7c9..ff69fdd 100644
      indoor: untrack(() => data.indoor),
      hevc: untrack(() => data.hevc),
      liveCodecs: untrack(() => data.liveCodecs),
-@@ -899,6 +902,7 @@
+@@ -904,6 +907,7 @@
                    }
                  : undefined}
                codec={liveCodec(CODEC, player)}

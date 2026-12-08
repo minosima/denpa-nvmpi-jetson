@@ -85,7 +85,14 @@ for i in $(seq 1 30); do
   [ "$code" = "200" ] && break
   sleep 4
 done
-hwenc=$( (cd "$STACK" && docker compose logs --no-color 2>/dev/null) | grep -m1 "hwenc" || true)
+# hwenc の行は応答開始より数秒遅れて出る (実測で約 4 秒)。応答だけ見て
+# すぐ探すと取りこぼすので、最大約 60 秒は待ちながら探す
+hwenc=""
+for i in $(seq 1 15); do
+  hwenc=$( (cd "$STACK" && docker compose logs --no-color 2>/dev/null) | grep -m1 "hwenc" || true)
+  [ -n "$hwenc" ] && break
+  sleep 4
+done
 (cd "$STACK" && docker compose down >/dev/null 2>&1 || true)
 [ "$code" = "200" ] || fail "検証スタックの応答確認が $code でした (200 を期待)"
 [ -n "$hwenc" ] || fail "検証スタックのログに hwenc の行がありませんでした"
