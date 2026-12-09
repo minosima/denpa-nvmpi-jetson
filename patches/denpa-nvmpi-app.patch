@@ -1,5 +1,5 @@
 diff --git a/src/lib/components/player/StageTail.svelte b/src/lib/components/player/StageTail.svelte
-index 74241c5..ea224f3 100644
+index 74241c50..ea224f34 100644
 --- a/src/lib/components/player/StageTail.svelte
 +++ b/src/lib/components/player/StageTail.svelte
 @@ -61,6 +61,8 @@
@@ -29,10 +29,10 @@ index 74241c5..ea224f3 100644
  </script>
  
 diff --git a/src/lib/components/player/icons.ts b/src/lib/components/player/icons.ts
-index 68e1115..50eb8f7 100644
+index 6ba98f40..51ea4e9f 100644
 --- a/src/lib/components/player/icons.ts
 +++ b/src/lib/components/player/icons.ts
-@@ -23,6 +23,8 @@ export { default as BACK } from "~icons/lucide/chevron-left";
+@@ -25,6 +25,8 @@ export { default as BACK } from "~icons/lucide/chevron-left";
  export { default as FORWARD } from "~icons/lucide/chevron-right";
  /** 録画 (ライブの右上)。押すといま流れている番組の録画が始まる。丸に点 (録画の印) */
  export { default as RECORD } from "~icons/lucide/circle-dot";
@@ -42,7 +42,7 @@ index 68e1115..50eb8f7 100644
  export { default as COPY } from "~icons/lucide/copy";
  /** 端末に保存 (切り抜きの画面で 1 枚を開いたとき) */
 diff --git a/src/lib/components/player/settings.ts b/src/lib/components/player/settings.ts
-index d4e4212..127ff9f 100644
+index d4e4212a..127ff9f0 100644
 --- a/src/lib/components/player/settings.ts
 +++ b/src/lib/components/player/settings.ts
 @@ -8,6 +8,7 @@ import {
@@ -155,7 +155,7 @@ index d4e4212..127ff9f 100644
    icon: IconShape,
    player: LiveTracks,
 diff --git a/src/lib/hw.ts b/src/lib/hw.ts
-index 4e80bca..3ca2658 100644
+index 4e80bcac..3ca2658e 100644
 --- a/src/lib/hw.ts
 +++ b/src/lib/hw.ts
 @@ -16,6 +16,8 @@ export type HwCodec = (typeof HW_CODECS)[number];
@@ -184,7 +184,7 @@ index 4e80bca..3ca2658 100644
    qsv: "QSV",
    amf: "AMF",
 diff --git a/src/lib/live-choice.ts b/src/lib/live-choice.ts
-index 57b5109..02147f4 100644
+index fa6ad8f3..3d47d91e 100644
 --- a/src/lib/live-choice.ts
 +++ b/src/lib/live-choice.ts
 @@ -5,6 +5,7 @@
@@ -195,7 +195,7 @@ index 57b5109..02147f4 100644
  import { CODEC_LABEL, HW_CODECS, type HwCodec } from "./hw";
  import { LIVE_CODECS, type LiveCodec } from "./live";
  
-@@ -75,6 +76,32 @@ export function keptChoice(
+@@ -76,6 +77,32 @@ export function keptChoice(
      : "auto";
  }
  
@@ -229,7 +229,7 @@ index 57b5109..02147f4 100644
  export function formatLabel(
    format: LiveFormat,
 diff --git a/src/lib/live.ts b/src/lib/live.ts
-index 7061467..3da8e5e 100644
+index 70614675..3da8e5ef 100644
 --- a/src/lib/live.ts
 +++ b/src/lib/live.ts
 @@ -67,7 +67,7 @@ export function codecsFor(
@@ -242,7 +242,7 @@ index 7061467..3da8e5e 100644
  }
  
 diff --git a/src/lib/player/core.svelte.ts b/src/lib/player/core.svelte.ts
-index 9306a07..fafba7a 100644
+index ce5124a5..b8a3ed09 100644
 --- a/src/lib/player/core.svelte.ts
 +++ b/src/lib/player/core.svelte.ts
 @@ -74,7 +74,7 @@ import {
@@ -465,7 +465,7 @@ index 9306a07..fafba7a 100644
      await begin(video, keepList);
    }
  
-@@ -3900,7 +3983,16 @@ export function playbackCore(options: PlaybackCoreOptions) {
+@@ -3901,7 +3984,16 @@ export function playbackCore(options: PlaybackCoreOptions) {
      get shown() {
        return menuCodec();
      },
@@ -483,7 +483,7 @@ index 9306a07..fafba7a 100644
      get holding() {
        return holding;
 diff --git a/src/lib/server/config.ts b/src/lib/server/config.ts
-index d1062e8..53e7e88 100644
+index b08fa9fb..31fa1cd9 100644
 --- a/src/lib/server/config.ts
 +++ b/src/lib/server/config.ts
 @@ -210,6 +210,13 @@ export const config = {
@@ -501,7 +501,7 @@ index d1062e8..53e7e88 100644
     * NVIDIA の GPU のデバイスファイル (`nvidia0`・`nvidia1` …) を探すフォルダ。在れば NVENC を試す
     * (server/hwenc.ts)。ffmpeg は GPU をデバイスファイルではなく番号 (`-gpu N`) で受けるので、
 diff --git a/src/lib/server/encoder.ts b/src/lib/server/encoder.ts
-index d92122b..22d5303 100644
+index eee5e237..d8a777be 100644
 --- a/src/lib/server/encoder.ts
 +++ b/src/lib/server/encoder.ts
 @@ -102,12 +102,15 @@ import {
@@ -520,7 +520,7 @@ index d92122b..22d5303 100644
  import {
    fileSize,
    pruneEmptyDirs,
-@@ -185,6 +188,38 @@ export function deinterlace(smooth: boolean): string {
+@@ -188,6 +191,38 @@ export function deinterlace(smooth: boolean): string {
      : "bwdif=mode=send_frame:deint=interlaced";
  }
  
@@ -559,7 +559,7 @@ index d92122b..22d5303 100644
  /**
   * コマ数の実測 1 窓に待つ上限 (ms)。**ffmpeg が固まっても、エンコードの待ち行列を止めたままにしない。**
   * 1 窓は録画の 30 秒ぶん (BS でも約 90 MB) を読んでデコードするだけなので、低い優先度で CPU をライブに譲っても、
-@@ -204,18 +239,90 @@ async function measureWindow(
+@@ -207,18 +242,90 @@ async function measureWindow(
    } catch {
      return UNMEASURED;
    }
@@ -660,7 +660,7 @@ index d92122b..22d5303 100644
  }
  
  /**
-@@ -337,15 +444,30 @@ export function videoArgs(
+@@ -340,15 +447,30 @@ export function videoArgs(
     * (`HLG_TO_SDR`。ライブの `uhdVideoArgs` と同じ)。理由は docs/encode.md「4K の局の録画」
     */
    const hdr = uhd && codec === "av1";
@@ -693,7 +693,7 @@ index d92122b..22d5303 100644
       * (Rockchip MPP・NVENC・AMF・VideoToolbox・MediaCodec・V4L2 M2M は出す高さとコマ数でビットレートを決める)。
       * 使うかどうかは `encode-choice.recordWays` (起動時の試しのエンコード・設定・測った結果)。**落ちたら次の方式か
       * ソフトウェアで再エンコードする** (runJob) ので、ここで保険はかけない
-@@ -357,7 +479,7 @@ export function videoArgs(
+@@ -360,7 +482,7 @@ export function videoArgs(
      return {
        filter: [...steps, ...hw.filter].join(","),
        encoder: hw.encoder,
@@ -704,7 +704,7 @@ index d92122b..22d5303 100644
    /*
 diff --git a/src/lib/server/fps-index.test.ts b/src/lib/server/fps-index.test.ts
 new file mode 100644
-index 0000000..eae8475
+index 00000000..eae84757
 --- /dev/null
 +++ b/src/lib/server/fps-index.test.ts
 @@ -0,0 +1,109 @@
@@ -819,7 +819,7 @@ index 0000000..eae8475
 +});
 diff --git a/src/lib/server/fps-index.ts b/src/lib/server/fps-index.ts
 new file mode 100644
-index 0000000..65ae55c
+index 00000000..65ae55cb
 --- /dev/null
 +++ b/src/lib/server/fps-index.ts
 @@ -0,0 +1,185 @@
@@ -1009,7 +1009,7 @@ index 0000000..65ae55c
 +  }
 +}
 diff --git a/src/lib/server/fps.ts b/src/lib/server/fps.ts
-index 6bf8d35..fd9ee69 100644
+index 6bf8d35c..fd9ee694 100644
 --- a/src/lib/server/fps.ts
 +++ b/src/lib/server/fps.ts
 @@ -77,6 +77,53 @@ export function fpsArgs(
@@ -1111,7 +1111,7 @@ index 6bf8d35..fd9ee69 100644
   * 窓の多数決で 60 コマにするか決める。**迷ったら 60 コマ**。60i が 24p 系 + 30p と同数以上、
   * または測れた窓が無ければ 60。本物の 60i を 30 コマに落とすと動きが崩れるが、逆は無駄が出るだけ
 diff --git a/src/lib/server/hwenc.ts b/src/lib/server/hwenc.ts
-index e855ec5..bfe9170 100644
+index c60f07d2..32099a84 100644
 --- a/src/lib/server/hwenc.ts
 +++ b/src/lib/server/hwenc.ts
 @@ -34,6 +34,10 @@ import { run } from "./stream";
@@ -1208,7 +1208,7 @@ index e855ec5..bfe9170 100644
    if (way.kind === "qsv") {
      // 録画の遅くても画質を取る指定 (`-preset veryslow`) はやめ、速い段にして先積みを止める。ICQ は録画と同じ値
      const encoder = [
-@@ -1390,6 +1442,7 @@ function emptyDevice(path: string, label: string): HwDevice {
+@@ -1432,6 +1484,7 @@ function emptyDevice(path: string, label: string): HwDevice {
      label,
      vaapi: [],
      rkmpp: [],
@@ -1216,7 +1216,7 @@ index e855ec5..bfe9170 100644
      nvenc: [],
      qsv: [],
      amf: [],
-@@ -1407,6 +1460,9 @@ function emptyDevice(path: string, label: string): HwDevice {
+@@ -1449,6 +1502,9 @@ function emptyDevice(path: string, label: string): HwDevice {
  /** Rockchip MPP で試すコーデック。RK3588 は AV1 をエンコードできない (並びは HW_CODECS と同じ) */
  const RKMPP_CODECS = ["hevc", "h264"] as const;
  
@@ -1226,7 +1226,7 @@ index e855ec5..bfe9170 100644
  /** VideoToolbox で試すコーデック。VideoToolbox に AV1 のエンコーダは無い (並びは HW_CODECS と同じ) */
  const VIDEOTOOLBOX_CODECS = ["hevc", "h264"] as const;
  
-@@ -1617,6 +1673,20 @@ async function probeLinux(): Promise<HwDevice[]> {
+@@ -1664,6 +1720,20 @@ async function probeLinux(): Promise<HwDevice[]> {
      }
      devices.push(device);
    }
@@ -1247,7 +1247,7 @@ index e855ec5..bfe9170 100644
    /*
     * **V4L2 M2M は `/dev/video*` があるときだけ、H.264 と H.265 だけ試す。** 行は `v4l2m2m` の 1 つだけ
     * (どのデバイスを使うかは FFmpeg が選ぶ。Mac の `videotoolbox` と同じ持ち方)。
-@@ -1801,7 +1871,7 @@ function describe(devices: HwDevice[]): string {
+@@ -1848,7 +1918,7 @@ function describe(devices: HwDevice[]): string {
          .length === 0
          ? "MediaCodec のハードウェアのエンコーダが見つかりません。ソフトウェアでエンコードします"
          : "MediaCodec のハードウェアのエンコーダでエンコードできません。ソフトウェアでエンコードします";
@@ -1257,10 +1257,10 @@ index e855ec5..bfe9170 100644
    const usable = devices.filter((d) =>
      HW_KINDS.some((kind) => d[kind].length > 0),
 diff --git a/src/lib/server/live.ts b/src/lib/server/live.ts
-index 09bc4a7..a20549e 100644
+index 544d2a99..29387688 100644
 --- a/src/lib/server/live.ts
 +++ b/src/lib/server/live.ts
-@@ -128,7 +128,12 @@ import { orm } from "./db";
+@@ -130,7 +130,12 @@ import { orm } from "./db";
  import { type Held, holdUse } from "./device-use";
  import { liveDevices, queuePressure } from "./encode-choice";
  import { CPU } from "./encode-room";
@@ -1274,7 +1274,7 @@ index 09bc4a7..a20549e 100644
  import { followOnAir } from "./epg";
  import { emit, type Yielded } from "./events";
  import { pruneExpired } from "./expiring";
-@@ -365,6 +370,13 @@ export function encodeArgs(
+@@ -367,6 +372,13 @@ export function encodeArgs(
      "-probesize",
      copy ? HEVC_COPY_PROBE : "100000",
      // GPU デバイスを開く。デコードから GPU なら `-hwaccel` もここ (入力より前でないと効かない)
@@ -1288,7 +1288,7 @@ index 09bc4a7..a20549e 100644
      ...(picture?.input ?? []),
      "-i",
      "pipe:0",
-@@ -529,6 +541,16 @@ function broadcastFilters(smooth: boolean): string[] {
+@@ -531,6 +543,16 @@ function broadcastFilters(smooth: boolean): string[] {
    return smooth ? [deinterlace(true)] : [deinterlace(false), "fps=30000/1001"];
  }
  
@@ -1305,7 +1305,7 @@ index 09bc4a7..a20549e 100644
  /**
   * 映像のエンコード方式。**見ている人が選べる** (`LiveCodec`)。
   *
-@@ -621,12 +643,21 @@ export function videoArgs(
+@@ -623,12 +645,21 @@ export function videoArgs(
        null,
        !smooth,
      );
@@ -1329,7 +1329,7 @@ index 09bc4a7..a20549e 100644
        ).join(","),
        // -g はソフトウェアと揃える
        encoder: [
-@@ -777,13 +808,29 @@ function rungVideo(
+@@ -779,13 +810,29 @@ function rungVideo(
    // 元のコマ数のまま出すか (エンコード済みで、元が段のコマ数以下)
    const keep = !interlaced && fps !== null && fps > 0 && fps <= spec.fps;
    const gop = ["-g", String(keep ? Math.max(1, Math.round(fps)) : spec.fps)];
@@ -1361,7 +1361,7 @@ index 09bc4a7..a20549e 100644
    ];
    if (hw !== null) {
      const full = hw.full && interlaced;
-@@ -792,7 +839,7 @@ function rungVideo(
+@@ -794,7 +841,7 @@ function rungVideo(
        bps,
      });
      return {
@@ -1370,7 +1370,7 @@ index 09bc4a7..a20549e 100644
        filter: (full ? gpu.filter : [...cpu, ...gpu.filter]).join(","),
        encoder: [
          "-c:v",
-@@ -1728,6 +1775,29 @@ export function liveHwFailed(codec: StreamCodec, hw: LiveHw): boolean {
+@@ -1736,6 +1783,29 @@ export function liveHwFailed(codec: StreamCodec, hw: LiveHw): boolean {
    return remembered(gpuFailed, hwKey(codec, hw));
  }
  
@@ -1400,7 +1400,7 @@ index 09bc4a7..a20549e 100644
  /**
   * GPU でエンコードできなかった経路を覚える。しばらくは `pickLiveHw` がソフトウェアを返す。
   *
-@@ -2611,7 +2681,10 @@ class Session {
+@@ -2621,7 +2691,10 @@ class Session {
            : (this.channel.split("@")[0] ?? this.channel),
        // 受けた局はライブの答えだけに載せる (追っかけには付けない)
        ...(this.source === undefined ? { serviceId: this.serviceId } : {}),
@@ -1412,7 +1412,7 @@ index 09bc4a7..a20549e 100644
        codec: this.codec,
        raw: this.raw,
        rung: this.rung,
-@@ -5838,7 +5911,7 @@ export function attend(connection: Connection): void {
+@@ -5889,7 +5962,7 @@ export function attend(connection: Connection): void {
              channelType,
              channel,
              serviceId,
@@ -1422,7 +1422,7 @@ index 09bc4a7..a20549e 100644
              raw,
              rung,
 diff --git a/src/lib/server/logo-own.ts b/src/lib/server/logo-own.ts
-index 6b0e5f8..b1b8896 100644
+index 6b0e5f8a..b1b8896f 100644
 --- a/src/lib/server/logo-own.ts
 +++ b/src/lib/server/logo-own.ts
 @@ -26,6 +26,8 @@ import {
@@ -1467,7 +1467,7 @@ index 6b0e5f8..b1b8896 100644
    return {
 diff --git a/src/lib/server/logo-slice.test.ts b/src/lib/server/logo-slice.test.ts
 new file mode 100644
-index 0000000..2c47d71
+index 00000000..2c47d711
 --- /dev/null
 +++ b/src/lib/server/logo-slice.test.ts
 @@ -0,0 +1,116 @@
@@ -1589,7 +1589,7 @@ index 0000000..2c47d71
 +});
 diff --git a/src/lib/server/logo-slice.ts b/src/lib/server/logo-slice.ts
 new file mode 100644
-index 0000000..d9bbd9f
+index 00000000..d9bbd9fb
 --- /dev/null
 +++ b/src/lib/server/logo-slice.ts
 @@ -0,0 +1,256 @@
@@ -1850,7 +1850,7 @@ index 0000000..d9bbd9f
 +  return { frameWidth: width, frameHeight: height, rect, orientation };
 +}
 diff --git a/src/lib/server/viewing.ts b/src/lib/server/viewing.ts
-index 90662f6..820e02f 100644
+index 8f2cc0b4..99ca0dd1 100644
 --- a/src/lib/server/viewing.ts
 +++ b/src/lib/server/viewing.ts
 @@ -6,6 +6,7 @@
@@ -1869,7 +1869,7 @@ index 90662f6..820e02f 100644
  } from "../live-choice";
  import { parseRung, type Rung } from "../rungs";
  import {
-@@ -242,6 +244,8 @@ interface Kept {
+@@ -243,6 +245,8 @@ interface Kept {
    channel?: string;
    audio?: string;
    choice: LiveChoice;
@@ -1878,7 +1878,7 @@ index 90662f6..820e02f 100644
  }
  
  /**
-@@ -270,6 +274,8 @@ export function readKept(
+@@ -271,6 +275,8 @@ export function readKept(
      }
      const id = saved["serviceId"];
      if (typeof id === "number" && Number.isInteger(id)) kept.serviceId = id;
@@ -1888,10 +1888,10 @@ index 90662f6..820e02f 100644
    } catch {
      return { choice: "auto" };
 diff --git a/src/routes/chase/[id]/+page.svelte b/src/routes/chase/[id]/+page.svelte
-index fa5c212..dcbdf40 100644
+index 173f7cfb..b9f04a18 100644
 --- a/src/routes/chase/[id]/+page.svelte
 +++ b/src/routes/chase/[id]/+page.svelte
-@@ -22,6 +22,7 @@
+@@ -25,6 +25,7 @@
      JIKKYO,
      PAUSE,
      PLAY,
@@ -1899,7 +1899,7 @@ index fa5c212..dcbdf40 100644
      SOUND_OFF,
      SPEED,
    } from "#lib/components/player/icons.js";
-@@ -38,6 +39,7 @@
+@@ -41,6 +42,7 @@
    import {
      liveAudio,
      liveCodec,
@@ -1907,7 +1907,7 @@ index fa5c212..dcbdf40 100644
      liveSubtitle,
      muteRow,
      speedRow,
-@@ -478,6 +480,7 @@
+@@ -499,6 +501,7 @@
              {fullscreen}
              {stage}
              codec={liveCodec(CODEC, player)}
@@ -1916,7 +1916,7 @@ index fa5c212..dcbdf40 100644
              subtitle={liveSubtitle(CAPTION, player)}
              jikkyo={data.jikkyoAllowed
 diff --git a/src/routes/live/+page.server.ts b/src/routes/live/+page.server.ts
-index bbbd810..a900def 100644
+index 758dce86..ab5259bd 100644
 --- a/src/routes/live/+page.server.ts
 +++ b/src/routes/live/+page.server.ts
 @@ -190,6 +190,8 @@ export function load(event) {
@@ -1929,10 +1929,10 @@ index bbbd810..a900def 100644
      indoor: viewing.indoor,
      /** ライブで H.265 を出せるか (GPU に載るか、ソフトウェアで段 0 を流せるとき。`viewing.viewingOptions`) */
 diff --git a/src/routes/live/+page.svelte b/src/routes/live/+page.svelte
-index ece2070..a4417dd 100644
+index a17a18da..532b3cfe 100644
 --- a/src/routes/live/+page.svelte
 +++ b/src/routes/live/+page.svelte
-@@ -35,6 +35,7 @@
+@@ -38,6 +38,7 @@
      PAUSE,
      PLAY,
      RECORD,
@@ -1940,7 +1940,7 @@ index ece2070..a4417dd 100644
      SOUND_OFF,
      SPEED,
    } from "#lib/components/player/icons.js";
-@@ -55,6 +56,7 @@
+@@ -58,6 +59,7 @@
    import {
      liveAudio,
      liveCodec,
@@ -1948,7 +1948,7 @@ index ece2070..a4417dd 100644
      liveSubtitle,
      muteRow,
      speedRow,
-@@ -128,6 +130,7 @@
+@@ -134,6 +136,7 @@
      confirm: drive.confirm,
      // 選んでいるもの (覚えている選択)、開いた名前が家の中か、H.265 を出せるか、その場でエンコードできるコーデック。どれもサーバが決める (`+page.server.ts`)
      choice: untrack(() => data.choice),
@@ -1956,7 +1956,7 @@ index ece2070..a4417dd 100644
      indoor: untrack(() => data.indoor),
      hevc: untrack(() => data.hevc),
      liveCodecs: untrack(() => data.liveCodecs),
-@@ -904,6 +907,7 @@
+@@ -932,6 +935,7 @@
                    }
                  : undefined}
                codec={liveCodec(CODEC, player)}

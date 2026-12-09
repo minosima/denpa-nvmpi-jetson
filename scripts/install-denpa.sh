@@ -284,6 +284,13 @@ if [ ! -f "$APPIMG/ffmpeg-tee" ]; then
   gcc -O2 -o "$APPIMG/ffmpeg-tee" "$KIT/docker/ffmpeg-tee.c" || die "ffmpeg-tee のビルドに失敗しました。"
 fi
 echo "ffmpeg-tee: あり"
+# ffprobe-strip (ffprobe の stdout から印字を取り除くラッパー。ホストでビルドする)
+if [ ! -f "$APPIMG/ffprobe-strip" ]; then
+  echo "ffprobe-strip をビルドします。"
+  command -v gcc >/dev/null 2>&1 || die "gcc がありません。"
+  gcc -O2 -o "$APPIMG/ffprobe-strip" "$KIT/docker/ffprobe-strip.c" || die "ffprobe-strip のビルドに失敗しました。"
+fi
+echo "ffprobe-strip: あり"
 mark_stage materials
 
 # --- 5. 自前イメージの作成 ---

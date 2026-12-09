@@ -37,9 +37,15 @@ services:
     # 開くときに stdout へ印字する "Opening in BLOCKING MODE" などが、ライブの
     # fMP4 (pipe:1) の先頭に混ざって配布が止まるのを防ぐ (2026-11-28 特定)。
     # ラッパーはライブ出力のときだけ最初の ftyp の箱より前を捨て、それ以外は素通し。
+    # ffprobe にもラッパー (ffprobe-strip) を挟む。ffprobe の JSON 出力に同じ
+    # 印字が割り込むと、denpa の probeLiveAudio などが JSON を読めず、音声の
+    # 除外などが黙って無効になる (Issue #3618)。ラッパーは stdout から
+    # "Opening in BLOCKING MODE " と直後の改行だけを取り除き、それ以外は素通し。
+    # 本物の ffprobe は /usr/local/bin/ffprobe のまま (ラッパーの既定の指し先)。
     # 戻すときはこの environment: も一緒に消すこと
     environment:
       FFMPEG: /usr/local/bin/ffmpeg-tee
+      FFPROBE: /usr/local/bin/ffprobe-strip
   tuner-agent:
     # v2.63.0 のエージェントは asicen の起動に --instance が必須になり PX-W3U2 を
     # 開けない (2026-11-28 実測)。上流の修正が出るまで 2.61.0 に固定する

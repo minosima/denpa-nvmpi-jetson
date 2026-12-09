@@ -19,6 +19,12 @@ COPY --from=denpa-ffmpeg-nvmpi /out/bin/ffprobe /usr/local/bin/ffprobe
 # stdout へ印字する文字列を取り除くために必要 (02-gpu-enable.md の「ラッパー」の節)。
 # denpa からは compose.override.yml の environment FFMPEG で指定して使う
 COPY ffmpeg-tee /usr/local/bin/ffmpeg-tee
+# ffprobe の前に挟むラッパー (ffprobe-strip.c を Nano の gcc でビルドしたもの。
+# ビルド文脈の ffprobe-strip を置く)。ffprobe の JSON 出力に NVIDIA ライブラリの
+# 印字が割り込んで denpa が読めなくなるのを防ぐ (Issue #3618)。
+# denpa からは compose.override.yml の environment FFPROBE で指定して使う。
+# 本物の ffprobe (/usr/local/bin/ffprobe) はそのまま動かさない
+COPY ffprobe-strip /usr/local/bin/ffprobe-strip
 COPY --from=denpa-ffmpeg-nvmpi /out/lib/ /usr/local/lib/
 COPY --from=denpa-app-nvmpi /app/build /app/build
 COPY --from=denpa-app-nvmpi /app/package.json /app/package.json
