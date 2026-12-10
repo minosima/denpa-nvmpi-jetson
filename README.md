@@ -39,8 +39,9 @@ Jetson Nano（公式の JetPack SD イメージ）では、denpa はそのまま
 - `patches/ffmpeg-ydif-cuda.patch` — FFmpeg 9.1 に、自前の CUDA フィルタ ydif_cuda（signalstats の YDIF と同じ値を GPU で計算する）を足すパッチ
 - `patches/ffmpeg-yadif-cuda.patch` — yadif_cuda がプログレッシブ印のフレームを素通りさせると下流の hwdownload とフレームの置き場が合わず落ちる問題の修正（02 の「yadif_cuda の素通りフレーム」）
 - `patches/ffmpeg-nvmpi3-upload.patch` — デコーダのプールバッファを hwupload_cuda がコピーせず EGL でマップして CUDA フレームとして渡すパッチ。デコーダ glue がフレームに dmabuf の fd とプールの通し番号を付け、hwupload_cuda が (通し番号, fd) 単位で EGL 登録をキャッシュする。libnvmpi 側の `nvmpi_frame_get_fd` / `nvmpi_frame_get_pool_id` と対で使う。137.6 秒の実素材でチェーン全体の CPU が約 52.8 秒から約 43.5 秒に減少（2026-12-07 実測）。マップできない場合は従来のコピーに自動で戻る
-- `patches/denpa-nvmpi-app.patch` — denpa 本体へのパッチ一式（denpa v2.74.1 に対して21ファイル）。nvmpi の検出・選択、nvmpi のときの CUDA デインターレース（yadif_cuda。02 の「CUDA でインタレ解除」）、nvmpi のときの申告（codecs）、プレイヤーのコーデックを全部並べる変更と解像度の手動固定（端末ごとに覚える）、コマ数測定の CUDA 化（ydif_cuda。02 の「コマ数測定を CUDA で」）、コマ数測定の窓を切り出しで読む変更（02 の「コマ数測定の窓を切り出しで読む」）、ロゴ学習を切り出しで読む変更と覚えたての型の先行保存（02 の「ロゴ学習を切り出しで読む」）を足す。ライブのインタレ解除の切替（旧・設定 `liveDeint`）は付けていない。本家のインターフェースからの改変を最小にするためで、インタレ解除は GPU (yadif_cuda) で十分に高速に処理できるようになったので、切替は不要になった（2026-12-02 に削除）
-- `docker/Dockerfile.ffmpeg-nvmpi` — denpa の ffmpeg 段を Jetson 向けにしたもの（nvmpi に加えて CUDA (yadif_cuda) も有効化。ffnvcodec は 11.1.5.3 固定で、生成物は再配布不可）
+- `patches/ffmpeg-scdet-cuda.patch` — FFmpeg 9.1 に、自前の CUDA フィルタ scdet_cuda（CPU の scdet と同じ物差しで場面の切れ目を GPU で測る）を足すパッチ。CM 検出の相乗りスキャンで使う（下の「scdet_cuda（CM 検出の GPU 化）」の節）
+- `patches/denpa-nvmpi-app.patch` — denpa 本体へのパッチ一式（denpa v2.74.1 に対して23ファイル）。nvmpi の検出・選択、nvmpi のときの CUDA デインターレース（yadif_cuda。02 の「CUDA でインタレ解除」）、nvmpi のときの申告（codecs）、プレイヤーのコーデックを全部並べる変更と解像度の手動固定（端末ごとに覚える）、コマ数測定の CUDA 化（ydif_cuda。02 の「コマ数測定を CUDA で」）、コマ数測定の窓を切り出しで読む変更（02 の「コマ数測定の窓を切り出しで読む」）、ロゴ学習を切り出しで読む変更と覚えたての型の先行保存（02 の「ロゴ学習を切り出しで読む」）、CM 検出の相乗りスキャンで場面の切れ目を GPU で測る配線（scdet_cuda。下の「scdet_cuda（CM 検出の GPU 化）」の節）を足す。ライブのインタレ解除の切替（旧・設定 `liveDeint`）は付けていない。本家のインターフェースからの改変を最小にするためで、インタレ解除は GPU (yadif_cuda) で十分に高速に処理できるようになったので、切替は不要になった（2026-12-02 に削除）
+- `docker/Dockerfile.ffmpeg-nvmpi` — denpa の ffmpeg 段を Jetson 向けにしたもの（nvmpi に加えて CUDA フィルタ (yadif_cuda、ydif_cuda、scale_cuda、scdet_cuda) も有効化。ffnvcodec は 11.1.5.3 固定で、生成物は再配布不可）
 - `docker/Dockerfile.app-nvmpi` — denpa のアプリを組むもの（上流の deps・build 段の写し＋ app-files 一式の出力）
 - `docker/Dockerfile.denpa-nvmpi` — 公式イメージを土台に ffmpeg とアプリを差し替える派生イメージ
 - `docker/ffmpeg-tee.c` — ffmpeg の前に挟むラッパー。NVIDIA ライブラリが stdout へ印字する文字列を、ライブの fMP4 から取り除く（02 の「ラッパー」の節）
@@ -83,6 +84,18 @@ Jetson Nano の `~/denpa-nvmpi/kit/` にこのフォルダごと置きます。�
 （425〜535 fps）の約 1/8〜1/10 です。ソフトウェア（libx264）では
 8.5 fps まで落ちます。
 
+## scdet_cuda（CM 検出の GPU 化）
+
+目的は、録画エンコードのときの CPU 負荷を減らすことです。CM 検出の材料取りはエンコードに相乗りして行われますが、そのうち場面の切れ目（scdet）は CPU で計算していました。キットの ffmpeg に `scdet_cuda` フィルタを足し（`patches/ffmpeg-scdet-cuda.patch`）、denpa 側の配線で、nvmpi のエンコードのときだけ切れ目を GPU で測るようにしています。出すメタデータ（`lavfi.scd.score`）は CPU の scdet と同じ形式で、CM の判定ロジック自体は変えていません。ロゴの切り出しは従来どおり CPU のコマから行います（GPU から全コマを戻すとコピーが増えるため、切れ目とロゴで出力を分けています）。単独の CM スキャン（エンコードしない録画の CM の探し直し）は従来どおり CPU の scdet です。4K の局は対象外です（CUDA のデバイス初期化が無く、素材も 10 ビットのため）。
+
+実測（Jetson Nano、検証用スタック、2026-12-10）:
+
+- 84.1 分の実録画のエンコード: コンテナの CPU 時間が約 3,589 秒から約 2,751 秒へ減りました（−838 秒、−23%）。所要時間は 63.0 分から 64.2 分へ（+71 秒、+1.9%）で、エンコードの速さは NVENC が律速のためほぼ変わりません。狙いは速さではなく、エンコード中の CPU の余裕です（ライブ視聴と重なったときに効きます）
+- CM の判定結果（ranges 8 件）とチャプター 15 件は、CPU で測った場合とバイト単位で一致しました。再学習したロゴの枠も一致しています
+- 137 秒の標準素材では、ジョブ全体のばらつき（CM 準備フェーズの揺れ）が大きく、CPU の差はその揺れの内側でした。ffmpeg のレベルでは、137.6 秒あたり約 7 秒の CPU 節約を別途確認しています
+
+外し方: denpa 側パッチの `encoder.ts` で `cudaScene` の受け渡しを消せば従来形（CPU の scdet）に戻ります。ffmpeg 側のフィルタ追加は、使われなければ無害です。
+
 ## ライセンス
 
 このリポジトリ全体は、原則として AGPL-3.0-or-later で提供します（全文は `LICENSE`）。
@@ -99,6 +112,8 @@ Jetson Nano の `~/denpa-nvmpi/kit/` にこのフォルダごと置きます。�
 
 - 本番の denpa は `denpa-nvmpi:2.74.1` で稼働中（2026-12-10 に v2.74.0 から版上げ）。
   アプリは v2.74.1 のタグに本番差分（上のアプリパッチ）を当てたもの
+- 2026-12-10 に scdet_cuda を本番採用（CM 検出の場面の切れ目を GPU で測定。
+  目的はエンコード時の CPU 負荷軽減で、84.1 分の実録画でコンテナ CPU −23% を確認）
 - 確認済み: GPU での録画エンコード（H.264 / H.265）、GPU ライブ視聴
   （H.264 / H.265、字幕表示、デインターレースの 59.94 / 29.97 / 無しの
   いずれでも再生）、CUDA デインターレース（yadif_cuda）でのライブ視聴

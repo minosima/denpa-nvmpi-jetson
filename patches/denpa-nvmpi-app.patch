@@ -1,3 +1,164 @@
+diff --git a/packages/arib/src/cm-scan.test.ts b/packages/arib/src/cm-scan.test.ts
+index 5da9d11b..cebbddde 100644
+--- a/packages/arib/src/cm-scan.test.ts
++++ b/packages/arib/src/cm-scan.test.ts
+@@ -104,6 +104,66 @@ describe("ffmpeg に渡す出力", () => {
+     expect(args).not.toContain("pipe:1");
+   });
+ 
++  test("cudaScene では切れ目とロゴで出力を分け、切れ目は GPU で測る", () => {
++    const args = scanOutputs(
++      {
++        video: true,
++        audio: true,
++        logo: { filter: "crop=10:10:0:0", size: 100, onFrame: () => {} },
++      },
++      files,
++      { cudaScene: true },
++    );
++    expect(args).toEqual([
++      "-an",
++      "-sn",
++      "-dn",
++      "-fps_mode",
++      "passthrough",
++      "-vf",
++      "format=yuv420p,hwupload_cuda,scdet_cuda,metadata=mode=print:key=lavfi.scd.score:file='/tmp/x.cuts'",
++      "-f",
++      "null",
++      "-",
++      "-an",
++      "-sn",
++      "-dn",
++      "-fps_mode",
++      "passthrough",
++      "-vf",
++      "crop=10:10:0:0,format=gray",
++      "-f",
++      "rawvideo",
++      "pipe:1",
++      "-map",
++      "0:a:0",
++      "-af",
++      "silencedetect=noise=0.00152587890625:d=0.15,ametadata=mode=print:file='/tmp/x.silences'",
++      "-f",
++      "null",
++      "-",
++    ]);
++  });
++
++  test("cudaScene でロゴが無ければ切れ目の出力だけ", () => {
++    const args = scanOutputs({ video: true, audio: false }, files, {
++      cudaScene: true,
++    });
++    expect(args).toEqual([
++      "-an",
++      "-sn",
++      "-dn",
++      "-fps_mode",
++      "passthrough",
++      "-vf",
++      "format=yuv420p,hwupload_cuda,scdet_cuda,metadata=mode=print:key=lavfi.scd.score:file='/tmp/x.cuts'",
++      "-f",
++      "null",
++      "-",
++    ]);
++    expect(args).not.toContain("pipe:1");
++  });
++
+   test("ロゴの枠だけ読み直すときは音を読まない", () => {
+     const args = scanOutputs(
+       {
+diff --git a/packages/arib/src/cm-scan.ts b/packages/arib/src/cm-scan.ts
+index 03d1464f..c7e55aef 100644
+--- a/packages/arib/src/cm-scan.ts
++++ b/packages/arib/src/cm-scan.ts
+@@ -76,6 +76,13 @@ export interface ScanFiles {
+ export interface ScanOptions {
+   /** 無音を測る音声 (`-map` の指定)。省けば `0:a:0` (1 つめの入力の 1 本目の音声) */
+   audioStream?: string;
++  /**
++   * 場面の切れ目を GPU の `scdet_cuda` で測る (Jetson のキットの ffmpeg にだけあるフィルタ)。
++   * 点は CPU の `scdet` と同じ物差しで、出すメタデータも同じ。真のときは映像出力を
++   * 切れ目専用とロゴ専用の 2 本に分ける。ロゴの枠まで GPU から戻すと全コマを
++   * ダウンロードすることになるため、ロゴの切り出しは今まで通り CPU のコマから行う
++   */
++  cudaScene?: boolean;
+ }
+ 
+ const DURATION = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/;
+@@ -157,23 +164,54 @@ export function scanOutputs(
+      * 中身のある映像を選ぶ。**コマは間引かない・増やさない。** `times` とロゴの枠を順番で突き合わせる。
+      * `scdet` は点を全部のコマに付ける。閾値を上げておくのはログを出させないため
+      */
+-    const filters = [
+-      "scdet=threshold=100",
+-      `metadata=mode=print:key=lavfi.scd.score:file=${filterPath(files.cuts)}`,
+-    ];
+-    if (want.logo) filters.push(want.logo.filter, "format=gray");
+-    args.push(
+-      "-an",
+-      "-sn",
+-      "-dn",
+-      "-fps_mode",
+-      "passthrough",
+-      "-vf",
+-      filters.join(","),
+-    );
+-    args.push(
+-      ...(want.logo ? ["-f", "rawvideo", "pipe:1"] : ["-f", "null", "-"]),
+-    );
++    const cuts = `metadata=mode=print:key=lavfi.scd.score:file=${filterPath(files.cuts)}`;
++    if (options.cudaScene) {
++      /*
++       * 切れ目は GPU で測ってメタデータだけを書き出す。ロゴの枠は別の出力で
++       * CPU のコマから切り出す (同じデコードを ffmpeg が両方の出力へ配る)。
++       * コマ数はどちらの出力も同じになることが前提 (`cm.ts` が枠の数と点の数を突き合わせる)
++       */
++      args.push(
++        "-an",
++        "-sn",
++        "-dn",
++        "-fps_mode",
++        "passthrough",
++        "-vf",
++        `format=yuv420p,hwupload_cuda,scdet_cuda,${cuts}`,
++        "-f",
++        "null",
++        "-",
++      );
++      if (want.logo)
++        args.push(
++          "-an",
++          "-sn",
++          "-dn",
++          "-fps_mode",
++          "passthrough",
++          "-vf",
++          `${want.logo.filter},format=gray`,
++          "-f",
++          "rawvideo",
++          "pipe:1",
++        );
++    } else {
++      const filters = ["scdet=threshold=100", cuts];
++      if (want.logo) filters.push(want.logo.filter, "format=gray");
++      args.push(
++        "-an",
++        "-sn",
++        "-dn",
++        "-fps_mode",
++        "passthrough",
++        "-vf",
++        filters.join(","),
++      );
++      args.push(
++        ...(want.logo ? ["-f", "rawvideo", "pipe:1"] : ["-f", "null", "-"]),
++      );
++    }
+   }
+   if (want.audio) {
+     // 主音声だけ。録画の末尾にだけ現れる副音声を選ばないように (denpa の cm.probeLiveAudio)
 diff --git a/src/lib/components/player/StageTail.svelte b/src/lib/components/player/StageTail.svelte
 index 74241c50..ea224f34 100644
 --- a/src/lib/components/player/StageTail.svelte
@@ -501,7 +662,7 @@ index b08fa9fb..31fa1cd9 100644
     * NVIDIA の GPU のデバイスファイル (`nvidia0`・`nvidia1` …) を探すフォルダ。在れば NVENC を試す
     * (server/hwenc.ts)。ffmpeg は GPU をデバイスファイルではなく番号 (`-gpu N`) で受けるので、
 diff --git a/src/lib/server/encoder.ts b/src/lib/server/encoder.ts
-index eee5e237..d8a777be 100644
+index eee5e237..1c4c7a28 100644
 --- a/src/lib/server/encoder.ts
 +++ b/src/lib/server/encoder.ts
 @@ -102,12 +102,15 @@ import {
@@ -702,6 +863,22 @@ index eee5e237..d8a777be 100644
      };
    }
    /*
+@@ -2303,7 +2425,14 @@ async function runJob(jobId: number, start: Placed | null): Promise<void> {
+       // ロゴの点は読むたびに一から数える (落ちた回の途中までを持ち越さない)
+       const want = extra.analysis ? reading?.want() : undefined;
+       const reader =
+-        want === undefined ? undefined : scanReader(want, silenceAudio);
++        want === undefined
++          ? undefined
++          : scanReader(want, {
++              ...silenceAudio,
++              // Jetson (nvmpi) のときだけ場面の切れ目を GPU で測る。4K の局は CUDA のデバイス初期化が無く素材も 10 ビットなので除く
++              cudaScene:
++                attempt.hardware?.kind === "nvmpi" && !encodeOptions.uhd,
++            });
+       // 起動できずに例外になったときも、書き出しの一時フォルダは片付ける
+       const pending = runFfmpeg(
+         jobId,
 diff --git a/src/lib/server/fps-index.test.ts b/src/lib/server/fps-index.test.ts
 new file mode 100644
 index 00000000..eae84757

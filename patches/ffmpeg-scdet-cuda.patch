@@ -1,0 +1,384 @@
+# FFmpeg への変更パッチ (denpa-nvmpi キット)
+#
+# このパッチは FFmpeg (https://ffmpeg.org/) に対する差分であり、FFmpeg の
+# 派生作品です。FFmpeg と同じく LGPL-2.1-or-later で提供します
+# (リポジトリの licenses/LGPL-2.1.txt を参照)。
+
+diff --git a/configure b/configure
+index f5e1fbb..db53ea0 100755
+--- a/configure
++++ b/configure
+@@ -4242,6 +4242,8 @@ vqe_amf_filter_deps="amf windows_h"
+ scale_qsv_filter_deps="libmfx"
+ scale_qsv_filter_select="qsvvpp"
+ scdet_filter_select="scene_sad"
++scdet_cuda_filter_deps="ffnvcodec"
++scdet_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
+ scdet_vulkan_filter_deps="vulkan spirv_compiler"
+ select_filter_select="scene_sad"
+ sharpness_vaapi_filter_deps="vaapi"
+diff --git a/libavfilter/Makefile b/libavfilter/Makefile
+index e00652e..654aed0 100644
+--- a/libavfilter/Makefile
++++ b/libavfilter/Makefile
+@@ -485,6 +485,8 @@ OBJS-$(CONFIG_SCALE_VT_FILTER)               += vf_scale_vt.o scale_eval.o
+ OBJS-$(CONFIG_SCALE_VULKAN_FILTER)           += vf_scale_vulkan.o vulkan.o vulkan_filter.o
+ OBJS-$(CONFIG_SCALE2REF_FILTER)              += vf_scale.o scale_eval.o framesync.o
+ OBJS-$(CONFIG_SCDET_FILTER)                  += vf_scdet.o
++OBJS-$(CONFIG_SCDET_CUDA_FILTER)             += vf_scdet_cuda.o vf_scdet_cuda.ptx.o \
++                                                cuda/load_helper.o
+ OBJS-$(CONFIG_SCDET_VULKAN_FILTER)           += vf_scdet_vulkan.o
+ OBJS-$(CONFIG_SCHARR_FILTER)                 += vf_convolution.o
+ OBJS-$(CONFIG_SCROLL_FILTER)                 += vf_scroll.o
+diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
+index 931ac84..dac96fa 100644
+--- a/libavfilter/allfilters.c
++++ b/libavfilter/allfilters.c
+@@ -457,6 +457,7 @@ extern const FFFilter ff_vf_scale_vt;
+ extern const FFFilter ff_vf_scale_vulkan;
+ extern const FFFilter ff_vf_scale2ref;
+ extern const FFFilter ff_vf_scdet;
++extern const FFFilter ff_vf_scdet_cuda;
+ extern const FFFilter ff_vf_scdet_vulkan;
+ extern const FFFilter ff_vf_scharr;
+ extern const FFFilter ff_vf_scroll;
+diff --git a/libavfilter/vf_scdet_cuda.c b/libavfilter/vf_scdet_cuda.c
+new file mode 100644
+index 0000000..6be22f5
+--- /dev/null
++++ b/libavfilter/vf_scdet_cuda.c
+@@ -0,0 +1,288 @@
++/*
++ * scdet_cuda - compute ffmpeg scdet-equivalent scene scores on
++ * CUDA frames.
++ *
++ * For every frame, the sum of absolute differences against the
++ * previous frame is computed on the GPU and the score is derived
++ * with the same arithmetic as vf_scdet.c. Note that the CPU
++ * filter, for YUV formats, sums over the luma plane only
++ * (vf_scdet.c: nb_planes = is_yuv ? 1 : count_planes), so this
++ * filter does the same; the sums are 64-bit integers (exact):
++ *
++ *   mafd  = sad * 100 / count / (1 << bitdepth)
++ *   score = clip(min(mafd, |mafd - prev_mafd|), 0, 100)
++ *
++ * published as the same frame metadata as the CPU filter:
++ *
++ *   lavfi.scd.score   %0.3f
++ *   lavfi.scd.mafd    %0.3f
++ *
++ * Frames pass through unchanged. 8-bit formats only; the intended
++ * input is YUV420P in CUDA memory (e.g. from hwupload_cuda).
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "libavutil/avassert.h"
++#include "libavutil/dict.h"
++#include "libavutil/hwcontext.h"
++#include "libavutil/hwcontext_cuda_internal.h"
++#include "libavutil/cuda_check.h"
++#include "libavutil/pixdesc.h"
++
++#include "filters.h"
++
++#include "cuda/load_helper.h"
++
++extern const unsigned char ff_vf_scdet_cuda_ptx_data[];
++extern const unsigned int ff_vf_scdet_cuda_ptx_len;
++
++typedef struct ScdetCudaContext {
++    const AVClass *class;
++
++    AVCUDADeviceContext *hwctx;
++    AVBufferRef         *device_ref;
++    AVBufferRef         *input_frames_ref;
++    AVHWFramesContext   *input_frames;
++
++    CUmodule    cu_module;
++    CUfunction  cu_func;
++    CUdeviceptr d_out;      /* 1 x unsigned long long accumulator */
++
++    AVFrame    *prev;       /* previous frame, kept as a reference */
++    double      prev_mafd;
++    int         nb_planes;
++    int         bitdepth;
++    uint64_t    count;      /* total samples over all planes */
++    int         width[4];
++    int         height[4];
++} ScdetCudaContext;
++
++#define CHECK_CU(x) FF_CUDA_CHECK_DL(ctx, s->hwctx->internal->cuda_dl, x)
++
++static int filter_frame(AVFilterLink *inlink, AVFrame *frame)
++{
++    AVFilterContext *ctx = inlink->dst;
++    AVFilterLink *outlink = ctx->outputs[0];
++    ScdetCudaContext *s = ctx->priv;
++    CudaFunctions *cu = s->hwctx->internal->cuda_dl;
++    CUcontext dummy;
++    double score = 0.0;
++    char buf[64];
++    int ret = 0;
++
++    if (s->prev && frame->width == s->prev->width &&
++        frame->height == s->prev->height) {
++        unsigned long long zero = 0;
++        unsigned long long sad = 0;
++        double mafd, diff;
++        int plane;
++
++        ret = CHECK_CU(cu->cuCtxPushCurrent(s->hwctx->cuda_ctx));
++        if (ret >= 0)
++            ret = CHECK_CU(cu->cuMemcpyHtoDAsync(s->d_out, &zero,
++                                                 sizeof(zero),
++                                                 s->hwctx->stream));
++        for (plane = 0; ret >= 0 && plane < s->nb_planes; plane++) {
++            CUdeviceptr cur_ptr  = (CUdeviceptr)frame->data[plane];
++            CUdeviceptr prev_ptr = (CUdeviceptr)s->prev->data[plane];
++            int cur_pitch  = frame->linesize[plane];
++            int prev_pitch = s->prev->linesize[plane];
++            int w = s->width[plane];
++            int h = s->height[plane];
++            void *args[] = { &cur_ptr, &cur_pitch, &prev_ptr, &prev_pitch,
++                             &w, &h, &s->d_out };
++            ret = CHECK_CU(cu->cuLaunchKernel(s->cu_func,
++                                              256, 1, 1, 256, 1, 1,
++                                              0, s->hwctx->stream,
++                                              args, NULL));
++        }
++        if (ret >= 0)
++            ret = CHECK_CU(cu->cuMemcpyDtoHAsync(&sad, s->d_out,
++                                                 sizeof(sad),
++                                                 s->hwctx->stream));
++        if (ret >= 0)
++            ret = CHECK_CU(cu->cuStreamSynchronize(s->hwctx->stream));
++        if (ret >= 0)
++            CHECK_CU(cu->cuCtxPopCurrent(&dummy));
++        if (ret < 0) {
++            av_frame_free(&frame);
++            return ret;
++        }
++
++        mafd  = (double)sad * 100. / (double)s->count /
++                (double)(1ULL << s->bitdepth);
++        diff  = fabs(mafd - s->prev_mafd);
++        score = av_clipf(FFMIN(mafd, diff), 0., 100.);
++        s->prev_mafd = mafd;
++    }
++
++    snprintf(buf, sizeof(buf), "%0.3f", s->prev_mafd);
++    av_dict_set(&frame->metadata, "lavfi.scd.mafd", buf, 0);
++    snprintf(buf, sizeof(buf), "%0.3f", score);
++    av_dict_set(&frame->metadata, "lavfi.scd.score", buf, 0);
++
++    av_frame_free(&s->prev);
++    s->prev = av_frame_clone(frame);
++    if (!s->prev) {
++        av_frame_free(&frame);
++        return AVERROR(ENOMEM);
++    }
++
++    return ff_filter_frame(outlink, frame);
++}
++
++static av_cold void scdet_cuda_uninit(AVFilterContext *ctx)
++{
++    ScdetCudaContext *s = ctx->priv;
++    CUcontext dummy;
++
++    av_frame_free(&s->prev);
++
++    if (s->hwctx && s->cu_module) {
++        CudaFunctions *cu = s->hwctx->internal->cuda_dl;
++        if (CHECK_CU(cu->cuCtxPushCurrent(s->hwctx->cuda_ctx)) >= 0) {
++            if (s->d_out)
++                CHECK_CU(cu->cuMemFree(s->d_out));
++            CHECK_CU(cu->cuModuleUnload(s->cu_module));
++            CHECK_CU(cu->cuCtxPopCurrent(&dummy));
++        }
++    }
++
++    av_buffer_unref(&s->device_ref);
++    s->hwctx = NULL;
++    av_buffer_unref(&s->input_frames_ref);
++    s->input_frames = NULL;
++}
++
++static int config_input(AVFilterLink *inlink)
++{
++    FilterLink        *l = ff_filter_link(inlink);
++    AVFilterContext *ctx = inlink->dst;
++    ScdetCudaContext *s  = ctx->priv;
++
++    if (!l->hw_frames_ctx) {
++        av_log(ctx, AV_LOG_ERROR, "A hardware frames reference is "
++               "required to associate the processing device.\n");
++        return AVERROR(EINVAL);
++    }
++
++    s->input_frames_ref = av_buffer_ref(l->hw_frames_ctx);
++    if (!s->input_frames_ref) {
++        av_log(ctx, AV_LOG_ERROR, "An input frames reference create "
++               "failed.\n");
++        return AVERROR(ENOMEM);
++    }
++    s->input_frames = (AVHWFramesContext*)s->input_frames_ref->data;
++
++    return 0;
++}
++
++static int config_output(AVFilterLink *outlink)
++{
++    FilterLink      *l = ff_filter_link(outlink);
++    AVFilterContext *ctx = outlink->src;
++    ScdetCudaContext *s = ctx->priv;
++    const AVPixFmtDescriptor *desc;
++    CudaFunctions *cu;
++    CUcontext dummy;
++    int plane, ret = 0;
++
++    av_assert0(s->input_frames);
++
++    desc = av_pix_fmt_desc_get(s->input_frames->sw_format);
++    if (!desc || s->input_frames->sw_format != AV_PIX_FMT_YUV420P) {
++        av_log(ctx, AV_LOG_ERROR, "scdet_cuda only supports YUV420P "
++               "CUDA frames (got %s).\n",
++               av_get_pix_fmt_name(s->input_frames->sw_format));
++        return AVERROR(EINVAL);
++    }
++    /* The CPU filter sums the luma plane only for YUV formats. */
++    s->nb_planes = 1;
++    s->bitdepth  = desc->comp[0].depth;
++    s->width[0]  = s->input_frames->width;
++    s->height[0] = s->input_frames->height;
++    s->count     = (uint64_t)s->width[0] * s->height[0];
++
++    s->device_ref = av_buffer_ref(s->input_frames->device_ref);
++    if (!s->device_ref) {
++        av_log(ctx, AV_LOG_ERROR, "A device reference create failed.\n");
++        return AVERROR(ENOMEM);
++    }
++    s->hwctx = ((AVHWDeviceContext*)s->device_ref->data)->hwctx;
++    cu = s->hwctx->internal->cuda_dl;
++
++    /* Frames pass through unchanged: the output shares the input's
++     * hardware frames context. */
++    l->hw_frames_ctx = av_buffer_ref(s->input_frames_ref);
++    if (!l->hw_frames_ctx)
++        return AVERROR(ENOMEM);
++
++    ret = CHECK_CU(cu->cuCtxPushCurrent(s->hwctx->cuda_ctx));
++    if (ret < 0)
++        return ret;
++
++    ret = ff_cuda_load_module(ctx, s->hwctx, &s->cu_module,
++                              ff_vf_scdet_cuda_ptx_data,
++                              ff_vf_scdet_cuda_ptx_len);
++    if (ret >= 0)
++        ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func, s->cu_module,
++                                               "scdet_sad"));
++    if (ret >= 0)
++        ret = CHECK_CU(cu->cuMemAlloc(&s->d_out,
++                                      sizeof(unsigned long long)));
++
++    CHECK_CU(cu->cuCtxPopCurrent(&dummy));
++
++    return ret;
++}
++
++static const AVClass scdet_cuda_class = {
++    .class_name = "scdet_cuda",
++    .item_name  = av_default_item_name,
++    .version    = LIBAVUTIL_VERSION_INT,
++    .category   = AV_CLASS_CATEGORY_FILTER,
++};
++
++static const AVFilterPad scdet_cuda_inputs[] = {
++    {
++        .name         = "default",
++        .type         = AVMEDIA_TYPE_VIDEO,
++        .filter_frame = filter_frame,
++        .config_props = config_input,
++    },
++};
++
++static const AVFilterPad scdet_cuda_outputs[] = {
++    {
++        .name         = "default",
++        .type         = AVMEDIA_TYPE_VIDEO,
++        .config_props = config_output,
++    },
++};
++
++const FFFilter ff_vf_scdet_cuda = {
++    .p.name         = "scdet_cuda",
++    .p.description  = NULL_IF_CONFIG_SMALL("Compute scdet scene scores on CUDA frames"),
++    .p.priv_class   = &scdet_cuda_class,
++    .priv_size      = sizeof(ScdetCudaContext),
++    .uninit         = scdet_cuda_uninit,
++    FILTER_SINGLE_PIXFMT(AV_PIX_FMT_CUDA),
++    FILTER_INPUTS(scdet_cuda_inputs),
++    FILTER_OUTPUTS(scdet_cuda_outputs),
++    .flags_internal = FF_FILTER_FLAG_HWFRAME_AWARE,
++};
+diff --git a/libavfilter/vf_scdet_cuda.cu b/libavfilter/vf_scdet_cuda.cu
+new file mode 100644
+index 0000000..5c56831
+--- /dev/null
++++ b/libavfilter/vf_scdet_cuda.cu
+@@ -0,0 +1,40 @@
++/*
++ * scdet_cuda kernel: ffmpeg scdet-equivalent scene score sums.
++ *
++ * One launch per plane computes the sum of absolute differences
++ * between the current and previous frame's plane over the visible
++ * width x height, in 64-bit integers, so the sum is exact and the
++ * score derived from it matches the CPU scdet filter's arithmetic
++ * (see vf_scdet.c: mafd = sad * 100 / count / (1 << bitdepth)).
++ */
++
++extern "C" __global__ void scdet_sad(const unsigned char *cur,
++                                     int cur_pitch,
++                                     const unsigned char *prev,
++                                     int prev_pitch,
++                                     int w, int h,
++                                     unsigned long long *out)
++{
++    __shared__ unsigned long long sh[256];
++
++    unsigned long long s = 0;
++    const int n = w * h;
++
++    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n;
++         i += gridDim.x * blockDim.x) {
++        const int y = i / w;
++        const int x = i - y * w;
++        s += (unsigned long long)abs((int)cur[y * cur_pitch + x] -
++                                      (int)prev[y * prev_pitch + x]);
++    }
++
++    sh[threadIdx.x] = s;
++    __syncthreads();
++    for (int r = blockDim.x / 2; r > 0; r >>= 1) {
++        if (threadIdx.x < r)
++            sh[threadIdx.x] += sh[threadIdx.x + r];
++        __syncthreads();
++    }
++    if (threadIdx.x == 0)
++        atomicAdd(out, sh[0]);
++}
