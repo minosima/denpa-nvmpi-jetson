@@ -9,7 +9,7 @@
 #   - 入れる denpa の版 (候補は GitHub で確認した最新の版)
 #   - このマシンの LAN の IP アドレス (確認用の URL に使います)
 #   - 検証スタックの TRUSTED_NETWORKS (候補は LAN の /24 と Tailscale の範囲)
-#   - エージェントの固定版 (候補は 2.61.0。理由は手順書 03-update.md)
+#   - エージェントの固定版 (候補は 2.75.0。理由は手順書 03-update.md)
 #   - docker グループに入れるユーザー名 (候補は実行中のユーザー)
 # 入力は ~/denpa-nvmpi/.install/inputs.conf に保存され、済んだ段階は
 # 記録されるので、再起動や再ログインの後に再実行すると続きから進みます。
@@ -94,7 +94,7 @@ IP_DEFAULT=$(ip -4 -o addr show dev eth0 2>/dev/null | awk '{split($4, a, "/"); 
 IP=$(ask "このマシンの LAN の IP アドレス (確認用 URL に使います)" "${IP:-$IP_DEFAULT}")
 LAN24=$(echo "$IP" | sed -E 's/\.[0-9]+$/.0\/24/')
 TRUSTED=$(ask "検証スタックの TRUSTED_NETWORKS (カンマ区切り)" "${TRUSTED:-$LAN24,100.64.0.0/10}")
-AGENT_VER=$(ask "エージェントの固定版 (PX-W3U2 の都合で当面固定します)" "${AGENT_VER:-2.61.0}")
+AGENT_VER=$(ask "エージェントの固定版 (PX-W3U2 の都合で当面固定します)" "${AGENT_VER:-2.75.0}")
 TARGET_USER=$(ask "docker グループに入れるユーザー名" "${TARGET_USER:-$USER}")
 cat > "$INPUTS" << EOF
 VER="$VER"
@@ -291,6 +291,16 @@ if [ ! -f "$APPIMG/ffprobe-strip" ]; then
   gcc -O2 -o "$APPIMG/ffprobe-strip" "$KIT/docker/ffprobe-strip.c" || die "ffprobe-strip のビルドに失敗しました。"
 fi
 echo "ffprobe-strip: あり"
+# asicen-child-wrap (新版エージェントで PX-W3U2 を開くためのラッパー。
+# エージェントのコンテナはシェルが無い distroless なので静的リンクにし、
+# 本番の override の volumes でエージェントへ差し込む。置き場所はキットの
+# docker フォルダで、本番 override の volumes の指し先と揃える)
+if [ ! -f "$KIT/docker/asicen-child-wrap" ]; then
+  echo "asicen-child-wrap をビルドします。"
+  command -v gcc >/dev/null 2>&1 || die "gcc がありません。"
+  gcc -O2 -static -o "$KIT/docker/asicen-child-wrap" "$KIT/docker/asicen-child-wrap.c" || die "asicen-child-wrap のビルドに失敗しました。"
+fi
+echo "asicen-child-wrap: あり"
 mark_stage materials
 
 # --- 5. 自前イメージの作成 ---

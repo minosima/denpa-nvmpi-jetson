@@ -45,6 +45,7 @@ Jetson Nano（公式の JetPack SD イメージ）では、denpa はそのまま
 - `docker/Dockerfile.app-nvmpi` — denpa のアプリを組むもの（上流の deps・build 段の写し＋ app-files 一式の出力）
 - `docker/Dockerfile.denpa-nvmpi` — 公式イメージを土台に ffmpeg とアプリを差し替える派生イメージ
 - `docker/ffmpeg-tee.c` — ffmpeg の前に挟むラッパー。NVIDIA ライブラリが stdout へ印字する文字列を、ライブの fMP4 から取り除く（02 の「ラッパー」の節）
+- `docker/asicen-child-wrap.c` — エージェントの asicen 子プロセスの前に挟むラッパー。`--device` のある呼び出しにだけ `--instance` を足す（下の「asicen-child-wrap（新版エージェントで PX-W3U2 を開く）」の節）
 - `docker/compose.override.prod.yml` — 本番のイメージ差し替えとデバイス指定（`~/denpa/compose.override.yml` に置く）
 - `docker/compose.verify.yml` — 検証用スタック（ポート3001、本番と別ボリューム）
 - `scripts/install-denpa.sh` — 初期インストールの対話式スクリプト。開始時に必要な情報をまとめて聞き、再実行で続きから進む（Jetson Nano で実行）。未検証の参考
@@ -95,6 +96,16 @@ Jetson Nano の `~/denpa-nvmpi/kit/` にこのフォルダごと置きます。�
 - 137 秒の標準素材では、ジョブ全体のばらつき（CM 準備フェーズの揺れ）が大きく、CPU の差はその揺れの内側でした。ffmpeg のレベルでは、137.6 秒あたり約 7 秒の CPU 節約を別途確認しています
 
 外し方: denpa 側パッチの `encoder.ts` で `cudaScene` の受け渡しを消せば従来形（CPU の scdet）に戻ります。ffmpeg 側のフィルタ追加は、使われなければ無害です。
+
+## asicen-child-wrap（新版エージェントで PX-W3U2 を開く）
+
+公式チューナーエージェントの v2.63.0 以降、ASICEN 経路の機材（PX-W3U2 など）が開けなくなりました。原因は上流の不整合です。エージェントは同梱の子プロセス `denpa-asicen` を `--device` 付きで起動しますが `--instance` を渡しません。ところが子の内部にある asicen-userland の引数パーサは、`--device` があるのに `--instance` が無いと `--device requires --instance` というエラーで終了します（子の中で instance の値自体は読まれていません）。v2.61.0 ではエージェントが asicend に `--instance` を渡していたので、この問題は出ていませんでした。
+
+`docker/asicen-child-wrap.c` は、この子プロセスの前に挟む小さなラッパーです。エージェントの `ASICEN_CHILD` 環境変数で子のパスを差し替え、ラッパーが本物の `denpa-asicen` を起動し直します。引数に `--device` があり `--instance` が無い呼び出しのときだけ、末尾に `--instance <筐体ID>` を足します。筐体IDは `--device` の値の先頭ポートから末尾の `.番号` を落としたもの（例: `usb:1-2.1.1,1-2.1.2` → `1-2.1`）で、v2.61.0 が asicend に渡していた値と同じ形です。`--version` と `--list-json` の呼び出しは素通しします（エージェントは `--version` の出力を完全一致で検証するため）。ラッパーはエージェントのコンテナ（シェルが無い distroless）の中で動くので、静的リンクの実行ファイルにして、compose override の volumes でコンテナへ差し込みます。
+
+実機確認（Jetson Nano、エージェント 2.75.0、2026-12-10）: PX-W3U2 が受信機4つで開き、denpa 側の全チューナーがエラーなしで見え、実際の選局で TS が流れることまで確認しました。Sony CECH-ZD1J（asicen 経路ではない）への影響はありません。2026-12-10 にこの形でエージェント 2.75.0 を本番採用しています。なお、v2.75.0 の IT930x 向け NULL パケット削減は asicen 経路には効いていません（エージェントのログに「NULL パケット」の行は出ませんでした）。
+
+外し方: compose override で tuner-agent のピンを 2.61.0 に戻し、`ASICEN_CHILD` の environment と volumes の追加を消せば、ラッパーなしの従来構成に戻ります。上流でこの不整合が直れば、ラッパー自体が不要になります。
 
 ## ライセンス
 

@@ -337,19 +337,33 @@ FFmpeg の版が上がっている可能性があります。見る場所は2つ
 
 ## エージェントの版に注意（v2.63.0 の asicen 問題）
 
-サーバとエージェントは別々に版が上がります。**v2.63.0 のエージェントは PX-W3U2 を
-開けません**（2026-11-28 実測）。エージェントが asicen-userland の子プロセスを
-`--device` だけで起動するところ、子の側が「--device requires --instance」と
-エラーを返して終了します。そのため、当面は override でエージェントだけ
-2.61.0 に固定しています（サーバ 2.63.0 との組み合わせは動作確認済み）。
+サーバとエージェントは別々に版が上がります。**v2.63.0 以降のエージェントは、そのままでは
+PX-W3U2 を開けません**（2026-11-28 実測）。エージェントが同梱の子プロセス denpa-asicen を
+`--device` 付きで起動するところ、`--instance` を渡さないのに、子の内部にある
+asicen-userland の引数パーサが `--instance` を必須としており、「--device requires
+--instance」というエラーを返して終了します（子の中で instance の値自体は読まれて
+いません）。v2.61.0 ではエージェントが asicend に `--instance` を渡していたので、
+この問題は出ていませんでした（原因の特定は 2026-12-10）。
+
+このキットでは、`--instance` だけを差し込むラッパー（`docker/asicen-child-wrap.c`）を
+エージェントの `ASICEN_CHILD` で指す形で、エージェント 2.75.0 を使います
+（2026-12-10 に開局・選局・TS 受信まで実機確認し、本番採用）。override の形は
+次のとおりです（詳細は README の「asicen-child-wrap（新版エージェントで
+PX-W3U2 を開く）」の節）。
 
 ```yaml
   tuner-agent:
-    image: ghcr.io/danything/denpa-agent:2.61.0
+    image: ghcr.io/danything/denpa-agent:2.75.0
+    environment:
+      ASICEN_CHILD: /opt/asicen-child-wrap
+    volumes:
+      - /home/nano/denpa-nvmpi/kit/docker/asicen-child-wrap:/opt/asicen-child-wrap:ro
 ```
 
-エージェントの新しい版が出たら、まず検証環境か短時間の差し替えで選局できるかを
-確かめてから、この固定を外してください。
+戻すときは、ピンを 2.61.0 に戻し、`environment:` と `volumes:` の追加を消して
+ください。上流でこの不整合が直れば、ラッパー自体が不要になります。エージェントの
+新しい版が出たら、まず検証環境か短時間の差し替えで選局できるかを確かめてから
+版を上げてください。
 
 ### DB のマイグレーションが増えていても大丈夫な理由
 

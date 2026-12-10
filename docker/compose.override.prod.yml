@@ -47,7 +47,14 @@ services:
       FFMPEG: /usr/local/bin/ffmpeg-tee
       FFPROBE: /usr/local/bin/ffprobe-strip
   tuner-agent:
-    # v2.63.0 のエージェントは asicen の起動に --instance が必須になり PX-W3U2 を
-    # 開けない (2026-11-28 実測)。上流の修正が出るまで 2.61.0 に固定する
-    # (サーバ 2.63.0 との組み合わせは動作確認済み)。詳細は 03-update.md
-    image: ghcr.io/danything/denpa-agent:2.61.0
+    # 2.63.0 以降のエージェントは asicen の起動に --instance が必須になり、そのままでは
+    # 開けなくなった (2026-11-28 実測)。原因は、エージェント側が同梱子プロセス denpa-asicen に
+    # --instance を渡さないのに、子内部のパーサが必須としている上流の不整合 (2026-12-10 特定)。
+    # 2026-12-10 に、--instance だけを差し込むラッパー (asicen-child-wrap) を ASICEN_CHILD で
+    # 指す形で 2.75.0 を本番採用した (開局・選局・TS 受信まで実機確認済み)。
+    # 戻すときは image: を 2.61.0 に戻し、下の environment: と volumes: の追加を消す。
+    image: ghcr.io/danything/denpa-agent:2.75.0
+    environment:
+      ASICEN_CHILD: /opt/asicen-child-wrap
+    volumes:
+      - /home/nano/denpa-nvmpi/kit/docker/asicen-child-wrap:/opt/asicen-child-wrap:ro
